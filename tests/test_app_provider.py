@@ -149,3 +149,38 @@ def test_the_config_wins_only_on_the_same_company(tmp_path, app, config, wins):
     cfg = load_config(config_file(tmp_path, f'provider = "{config}"\n'), app_provider=app)
     assert cfg.provider == (config if wins else app)
     assert ("on another service" in cfg.provider_note) is not wins
+
+
+def test_app_vllm_uses_the_selected_model_endpoint_and_only_its_own_key(tmp_path, monkeypatch):
+    from freefall.providers import get_provider
+
+    path = config_file(tmp_path, 'provider = "vllm:old"\n[keys]\nvllm = "OPENAI_API_KEY"\n')
+    monkeypatch.setenv("FREEFALL_APP_KEYS", "OPENAI_API_KEY")
+    monkeypatch.setenv("OPENAI_API_KEY", "unrelated")
+    monkeypatch.setenv("OPENAI_COMPATIBLE_API_KEY", "another-gateway")
+    monkeypatch.delenv("FREEFALL_VLLM_API_KEY", raising=False)
+    monkeypatch.setenv("FREEFALL_VLLM_BASE_URL", "https://gpu.example/v1")
+    cfg = load_config(path, {"provider": "vllm:org/vision"})
+    planner = get_provider(cfg.provider, cfg)
+    assert planner.model == "org/vision" and planner.base_url == "https://gpu.example/v1"
+    assert "authorization" not in planner.headers()
+    monkeypatch.setenv("FREEFALL_VLLM_API_KEY", "endpoint-specific")
+    assert get_provider(cfg.provider, cfg).headers()["authorization"] == "Bearer endpoint-specific"
+    monkeypatch.delenv("FREEFALL_APP_KEYS")
+    assert load_config(path).api_key("vllm") == "unrelated"
+
+
+def test_app_vllm_http_exception_is_limited_to_one_lan_url(monkeypatch):
+    from freefall.config import check_base_url
+
+    monkeypatch.delenv("FREEFALL_ALLOW_CLEARTEXT_BASE_URL", raising=False)
+    url = "http://192.168.1.2:8000/v1"
+    monkeypatch.setenv("FREEFALL_APP_VLLM_HTTP", url)
+    check_base_url("vllm", url)
+    for vendor, other in [("openai", url), ("vllm", url + "/other")]:
+        with pytest.raises(ValueError, match="cleartext"):
+            check_base_url(vendor, other)
+    public = "http://gpu.example/v1"
+    monkeypatch.setenv("FREEFALL_APP_VLLM_HTTP", public)
+    with pytest.raises(ValueError, match="cleartext"):
+        check_base_url("vllm", public)

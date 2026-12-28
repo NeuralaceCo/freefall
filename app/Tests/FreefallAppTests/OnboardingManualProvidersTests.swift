@@ -20,6 +20,35 @@ import Testing
 }
 
 @MainActor
+@Test func onboardingVLLMWaitsForSaveAndDisclosesTheServer() async throws {
+    let state = onboardingState()
+    state.agentAccounts = [.codex: .signedOut, .claude: .missing, .antigravity: .missing]
+    var changes = 0
+    state.applyBrainSettings = { changes += 1 }
+    let original = state.providerSpec
+    let initial = await spoken(.agent, state).map(\.label)
+    #expect(initial.contains("Provider: vLLM"))
+    OnboardingView(state: state).pick("vLLM")
+    #expect(state.providerSpec == original && changes == 0)
+    #expect(OnboardingView(state: state).primaryEnabled)
+    #expect(!OnboardingView(state: state, editingVLLM: true).primaryEnabled)
+
+    let endpoint = try VLLMEndpoint("https://gpu.example:8443/v1")
+    state.useVLLM(endpoint, model: "org/vision")
+    #expect(changes == 1 && !state.disclosureAccepted)
+    let saved = await spoken(.agent, state).map(\.label)
+    #expect(saved.contains("vLLM model: org/vision"))
+    #expect(saved.contains("Edit vLLM"))
+    #expect(saved.contains { $0.contains(endpoint.base) })
+    #expect(!saved.contains("Check and save key"))
+    #expect(state.disclosureText.contains(endpoint.base))
+
+    state.useVLLM(try VLLMEndpoint("http://localhost:8000"), model: "vision")
+    #expect(!state.disclosureText.contains(endpoint.base))
+    #expect(state.disclosureAccepted)
+}
+
+@MainActor
 @Test func everyManualChoiceIsAKnownProvider() {
     let known = Set(BrainLaunch.providers.map(\.name))
     for choice in OnboardingView.manualProviders {

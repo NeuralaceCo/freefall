@@ -152,6 +152,8 @@ struct SettingsView: View {
         }
     }
 
+    @ViewState private var configuringVLLM = false
+
     var brainSection: some View {
         Section(header: FormHeader("Brain")) {
             LabeledContent("Brain") {
@@ -186,19 +188,27 @@ struct SettingsView: View {
             }
             LabeledContent("Provider and model") {
                 HStack {
-                    Picker("", selection: Binding(get: { state.provider }, set: { name in
+                    Picker("", selection: Binding(get: { configuringVLLM ? "vLLM" : state.provider }, set: { name in
+                        configuringVLLM = name == "vLLM"
+                        guard !configuringVLLM, name != state.provider else { return }
                         state.provider = name
                         state.model = ModelChoice.preselectedModel(provider: name)
                         state.brainSettingsChanged()
                     })) {
                         ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
                     }.labelsHidden().frame(width: 110)
-                    TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
-                        .onSubmit { state.brainSettingsChanged() }
+                    if !configuringVLLM && state.provider != "vLLM" {
+                        TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
+                            .onSubmit { state.brainSettingsChanged() }
+                    }
                 }
             }
-            ModelPicksNote(provider: state.provider, model: state.model)
-            ChatGPTPlanRow(state: state)
+            if configuringVLLM || state.provider == "vLLM" {
+                VLLMSettings(state: state) { configuringVLLM = false }
+            } else {
+                ModelPicksNote(provider: state.provider, model: state.model)
+            }
+            if !configuringVLLM { ChatGPTPlanRow(state: state) }
         }
     }
 

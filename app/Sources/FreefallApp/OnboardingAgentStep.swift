@@ -62,11 +62,11 @@ struct OnboardingKeyForm {
 
 /// Step 1, Agent: accounts already signed in on this Mac first ("Use
 /// ChatGPT"), then Configure manually (a key into the login Keychain,
-/// checked before it is saved, or Ollama on this Mac), then the Demo model.
+/// checked before it is saved, Ollama, or a vLLM server), then the Demo model.
 extension OnboardingView {
     static let manualProviders: [(value: String, title: String)] = [
         ("OpenAI", "OpenAI"), ("Anthropic", "Anthropic"), ("Gemini", "Gemini"),
-        ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"), ("Local", "Ollama"),
+        ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"), ("Local", "Ollama"), ("vLLM", "vLLM"),
     ]
 
     var chosen: BrainLaunch.Provider { BrainLaunch.provider(named: state.provider) }
@@ -86,6 +86,10 @@ extension OnboardingView {
     /// Who receives data with this provider, from the same rule as the
     /// disclosure (Live off, as it is during setup).
     func dataLine(_ provider: String) -> String {
+        if provider == "vLLM" {
+            let recipients = state.recipients(includeLive: false)
+            return recipients.isEmpty ? "Data stays on this Mac" : "Data goes to \(Disclosure.list(recipients))"
+        }
         let model = provider == state.provider ? state.model : ModelChoice.preselectedModel(provider: provider)
         let r = Disclosure.recipients(provider: provider, model: model, liveProvider: nil,
                                       openAIKey: state.keyIsSaved("OPENAI_API_KEY"),
@@ -94,6 +98,14 @@ extension OnboardingView {
     }
 
     func pick(_ name: String) {
+        // An endpoint and an explicit model are required. Keep the current
+        // provider until the editor saves both, including on repeat setup.
+        if name == "vLLM" {
+            editingVLLM = true
+            manualOpen = true  // "Check again" must not fold the form away
+            return
+        }
+        editingVLLM = false
         let before = state.provider
         state.chooseModel(name)  // restarts a running brain (Run onboarding again)
         if state.provider != before {
@@ -263,27 +275,57 @@ extension OnboardingView {
 
     @ViewBuilder var manualSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Button { withAnimation(pageAnimation) { manualOpen = !showManual } } label: {
+            Button {
+                withAnimation(pageAnimation) {
+                    manualOpen = !showManual
+                    editingVLLM = false
+                }
+            } label: {
                 Label("Configure manually", systemImage: showManual ? "chevron.down" : "chevron.right")
                     .labelStyle(.titleAndIcon)
             }
             .buttonStyle(OBTextButton())
-            .obControl("Configure manually", hint: "An API key, kept in the Keychain, or a model running on this Mac",
+            .obControl("Configure manually", hint: "Use an API key, Ollama on this Mac, or a vLLM server",
                        value: showManual ? "Open" : "Closed")
             if showManual {
                 VStack(alignment: .leading, spacing: 10) {
                     OBSegments(label: "Provider", options: Self.manualProviders,
-                               selection: Binding(get: { state.provider }, set: { pick($0) }))
-                    if Self.manualProviders.contains(where: { $0.value == state.provider }) {
-                        if state.provider == "Local" {
-                            Text(BrainLaunch.localPullHint(model: state.model))
-                                .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
-                        } else {
-                            keyRow
+                               selection: Binding(get: { editingVLLM ? "vLLM" : state.provider }, set: { pick($0) }))
+                    if editingVLLM {
+                        VStack(alignment: .leading, spacing: 10) {
+                            VLLMSettings(state: state) {
+                                if state.provider == "vLLM" { keyForm = OnboardingKeyForm() }
+                                editingVLLM = false
+                            }
                         }
-                        modelRow
-                        ModelPicksNote(provider: state.provider, model: state.model)
-                        Text(dataLine(state.provider)).font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink)
+                        .labeledContentStyle(OBFieldRow())
+                        .toggleStyle(OBCheckbox())
+                        .textFieldStyle(.roundedBorder)
+                        .buttonStyle(OBSecondaryButton())
+                    } else if Self.manualProviders.contains(where: { $0.value == state.provider }) {
+                        if state.provider == "vLLM" {
+                            HStack {
+                                Text(state.model).font(.system(.body, design: .monospaced))
+                                    .lineLimit(2).truncationMode(.middle)
+                                    .obLabel("vLLM model: \(state.model)")
+                                Spacer()
+                                Button("Edit vLLM") { pick("vLLM") }
+                                    .buttonStyle(OBSecondaryButton())
+                                    .obControl("Edit vLLM", hint: "Change the endpoint, optional key or vision model")
+                            }
+                        } else {
+                            if state.provider == "Local" {
+                                Text(BrainLaunch.localPullHint(model: state.model))
+                                    .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+                            } else {
+                                keyRow
+                            }
+                            modelRow
+                            ModelPicksNote(provider: state.provider, model: state.model)
+                        }
+                        let disclosure = dataLine(state.provider)
+                        Text(disclosure).font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink)
+                            .fixedSize(horizontal: false, vertical: true).obLabel(disclosure)
                     }
                     if !state.chatgptSignIn.usable, state.chatgptSignIn != .unchecked, state.chatgptSignIn != .missing {
                         Label("ChatGPT plan: \(state.chatgptSignIn.summary)", systemImage: "info.circle")

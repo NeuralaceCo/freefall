@@ -755,12 +755,14 @@ final class AppState: ObservableObject {
     /// its config file); nil for the company's own API. The onboarding key
     /// check sends the key there, as the brain will.
     func brainBaseURL(vendor: String) -> String? {
-        Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment, configText: brainConfigText)
+        if vendor == "vllm", provider == "vLLM" { return savedVLLM?.base }
+        return Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment, configText: brainConfigText)
     }
 
     /// Who receives per-app notes (the planner only), named like the disclosure.
     var notesRecipient: String? {
-        Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL)
+        Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL,
+                                  vllmBaseURL: savedVLLM?.base)
     }
 
     var disclosureText: String {
@@ -1030,10 +1032,13 @@ final class AppState: ObservableObject {
     /// Starts the brain we own (or finds one running), then calls `done` on
     /// the main queue; replaced in tests so no real brain starts.
     lazy var ensureBrain: (String, @escaping (BrainProcess.Outcome) -> Void) -> Void = { [unowned self] url, done in
-        let accounts = self.brainAccounts
-        let read = self.brainKeys
+        let endpoint = self.activeVLLM
+        if self.brainProviderSpec.hasPrefix("vllm:"), endpoint == nil || !VLLMEndpoint.validModel(self.model) {
+            done(.failed("Check the vLLM endpoint and model in Settings > Models."))
+            return
+        }
         self.brain.ensure(brainURL: url, providerSpec: self.brainProviderSpec, arguments: self.brainArguments,
-                          keys: { read(accounts) }, done: done)
+                          vllm: endpoint, keys: self.launchKeys(), done: done)
     }
 
     /// No session can open (the brain did not start, for example after a

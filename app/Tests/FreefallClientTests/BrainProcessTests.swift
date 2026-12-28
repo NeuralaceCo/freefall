@@ -38,10 +38,10 @@ import Testing
     }
 
     /// `ensure` calls back on the main queue; wait for it from any thread.
-    func ensure(_ b: BrainProcess, url: String, spec: String, keys: @escaping () -> [String: String]) -> BrainProcess.Outcome {
+    func ensure(_ b: BrainProcess, url: String, spec: String, vllm: VLLMEndpoint? = nil, keys: @escaping () -> [String: String]) -> BrainProcess.Outcome {
         let lock = NSLock()
         var out: BrainProcess.Outcome?
-        b.ensure(brainURL: url, providerSpec: spec, keys: keys) { o in lock.withLock { out = o } }
+        b.ensure(brainURL: url, providerSpec: spec, vllm: vllm, keys: keys) { o in lock.withLock { out = o } }
         let deadline = Date().addingTimeInterval(30)
         while lock.withLock({ out }) == nil, Date() < deadline {
             if Thread.isMainThread { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) } else { Thread.sleep(forTimeInterval: 0.02) }
@@ -291,6 +291,25 @@ import Testing
         #expect(!b.logTail().contains(token))
         b.stop()
         #expect(b.ownerToken(for: ours) == nil)  // the next brain gets a new one
+    }
+
+    @Test(.enabled(if: BrainProcessTests.hasVenv)) func vllmEndpointAloneRestartsTheBrain() throws {
+        let b = repoBrain("vllm")
+        defer { b.stop() }
+        let url = "ws://127.0.0.1:\(freePort())/v1/session"
+        let first = try VLLMEndpoint("http://127.0.0.1:8101")
+        let next = try VLLMEndpoint("http://127.0.0.1:8102")
+        func launch(_ endpoint: VLLMEndpoint) -> BrainProcess.Outcome {
+            ensure(b, url: url, spec: "vllm:vision", vllm: endpoint, keys: { [:] })
+        }
+        #expect(launch(first) == .started, "log: \(b.logTail())")
+        let pid = try #require(b.process?.processIdentifier)
+        #expect(launch(first) == .started)
+        #expect(b.process?.processIdentifier == pid)
+        #expect(launch(next) == .started)
+        #expect(b.process?.processIdentifier != pid)
+        #expect(b.process?.environment?["FREEFALL_VLLM_BASE_URL"] == next.base)
+        #expect(b.logTail().contains("provider=vllm:vision"))
     }
 
     @Test(.enabled(if: BrainProcessTests.hasVenv)) func changedKeyRestartsOurBrain() throws {

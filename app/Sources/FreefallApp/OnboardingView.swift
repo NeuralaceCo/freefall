@@ -22,6 +22,7 @@ struct OnboardingView: View {
     @ViewState var flow: OnboardingFlow
     @ViewState var keyForm: OnboardingKeyForm
     @ViewState var manualOpen: Bool?
+    @ViewState var editingVLLM: Bool
     @ViewState var apps: [String] = []
     @ViewState var guide: GuidePhase
     @ViewState var guideTask: Task<Void, Never>?
@@ -42,13 +43,14 @@ struct OnboardingView: View {
 
     init(state: AppState, flow: OnboardingFlow = OnboardingFlow(), guide: GuidePhase = .idle,
          previewGrants: [Bool]? = nil, speechPreview: SpeechInstall? = nil, keyCheck: KeyCheckPhase = .idle,
-         manualOpen: Bool? = nil, finish: @escaping () -> Void = {}) {
+         manualOpen: Bool? = nil, editingVLLM: Bool = false, finish: @escaping () -> Void = {}) {
         self.state = state
         _flow = State(initialValue: flow)
         _guide = State(initialValue: guide)
         _speech = StateObject(wrappedValue: SpeechModels(preview: speechPreview))
         _keyForm = State(initialValue: OnboardingKeyForm(phase: keyCheck))
         _manualOpen = State(initialValue: manualOpen)
+        _editingVLLM = State(initialValue: editingVLLM)
         self.previewGrants = previewGrants
         self.finish = finish
     }
@@ -134,6 +136,7 @@ struct OnboardingView: View {
 
     var primaryEnabled: Bool {
         switch flow.step {
+        case .agent: return !editingVLLM  // an unsaved form would silently keep the old provider
         case .share: return !(state.captureMode == .app && state.sharedApp == nil)
         case .practice: return flow.canFinish(facts)
         default: return true
@@ -283,6 +286,7 @@ struct OnboardingView: View {
 
     var footerNote: String? {
         switch flow.step {
+        case .agent where editingVLLM: return "Save or cancel vLLM first"
         case .permissions: return "\(grantedCount) of \(neededCount) allowed"
         case .practice where !flow.canFinish(facts): return "Agree to what is sent first"
         default: return nil

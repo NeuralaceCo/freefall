@@ -240,6 +240,9 @@ def check_base_url(vendor: str, url: str) -> None:
     if parts.scheme not in ("http", "https") or not host:
         raise ValueError(f"base URL for {vendor!r} must be an http:// or https:// URL")
     cleartext_ok = os.environ.get("FREEFALL_ALLOW_CLEARTEXT_BASE_URL") == "1"
+    # The Mac app can approve one LAN endpoint without weakening checks for other services.
+    if vendor == "vllm" and os.environ.get("FREEFALL_APP_VLLM_HTTP") == url and host_kind(host) == "lan":
+        cleartext_ok = True
     if parts.scheme == "http" and not _is_loopback(host) and not cleartext_ok:
         raise ValueError(
             f"base URL for {vendor!r} uses cleartext http:// to {host!r}, which would send keys and screenshots "
@@ -749,6 +752,10 @@ def load_config(
     if app_provider and not (overrides or {}).get("provider"):
         _app_provider(cfg, app_provider, "provider" in named)
         named.add("provider")
+    if cfg.provider.startswith("vllm:") and "FREEFALL_APP_KEYS" in os.environ and os.environ.get("FREEFALL_VLLM_BASE_URL"):
+        # The Mac app binds an optional key to this endpoint. Never fall back to
+        # another gateway's key or a [keys] mapping for this server.
+        cfg.key_envs["vllm"] = ["FREEFALL_VLLM_API_KEY"]
     cfg.named = frozenset(named)
     # Before the finite check, so a nan threshold gets the same words as 60.
     why = risk_threshold_error(cfg.risk_threshold)

@@ -209,6 +209,27 @@ struct OBChoiceCard: View {
     }
 }
 
+/// A field with its label in a fixed column. Not `Form(.columns)`: that grows
+/// wider than the page when a wrapped line sits above its fields.
+struct OBFieldRow: LabeledContentStyle {
+    @ScaledMetric(relativeTo: .callout) private var labelWidth: CGFloat = 64
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 10) {
+            configuration.label.font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink2)
+                .frame(width: labelWidth, alignment: .leading)
+            configuration.content
+        }
+    }
+}
+
+/// The native checkbox, kept out of `OBFieldRow`'s label column (macOS lays
+/// checkboxes out as labeled content).
+struct OBCheckbox: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Toggle(configuration).toggleStyle(.checkbox).labeledContentStyle(.automatic)
+    }
+}
+
 /// A two or three way choice drawn as pills (pure SwiftUI so it renders to PNG).
 struct OBSegments<V: Hashable>: View {
     let label: String

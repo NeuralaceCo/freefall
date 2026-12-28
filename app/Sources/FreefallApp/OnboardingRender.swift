@@ -62,6 +62,11 @@ enum OnboardingRender {
             s.provider = "Anthropic"
             s.model = BrainLaunch.provider(named: "Anthropic").defaultModel
         },
+        Shot(name: "1-agent-vllm", step: .agent) { s in
+            s.defaults.set("https://gpu.example.com/v1", forKey: "vllmBaseURL")
+            s.provider = "vLLM"
+            s.model = "org/vision-model"
+        },
         Shot(name: "1-agent-checking", step: .agent) { s in
             s.agentAccounts = Dictionary(uniqueKeysWithValues: AgentCLI.allCases.map { ($0, AgentAccount.checking) })
         },

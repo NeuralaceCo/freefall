@@ -51,6 +51,8 @@ public enum BrainLaunch {
                  defaultModel: "gemini-3.1-flash-lite", keyHint: "aistudio.google.com/apikey"),
         Provider(name: "DeepSeek", vendor: "deepseek", keyAccount: "DEEPSEEK_API_KEY",
                  defaultModel: "deepseek-flash", keyHint: "platform.deepseek.com/api_keys"),
+        // Its optional key belongs to the endpoint, not the provider-wide key picker.
+        Provider(name: "vLLM", vendor: "vllm", keyAccount: nil, defaultModel: "", keyHint: "Optional server key"),
         Provider(name: "Local", vendor: "ollama", keyAccount: nil,
                  defaultModel: "qwen3-vl:4b-instruct", keyHint: "Runs on this Mac with Ollama, no key needed"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
@@ -97,8 +99,13 @@ public enum BrainLaunch {
     /// leaves a brain with stale keys behind. A brain started by hand keeps
     /// its own environment; this is only the app's launch.
     public static func childEnvironment(base: [String: String], keys: [String: String],
-                                        ownerToken: String? = nil) -> [String: String] {
+                                        ownerToken: String? = nil, vllm: VLLMEndpoint? = nil) -> [String: String] {
         var env = base.filter { !isInheritedAPIKeyEnv($0.key) }
+        env.removeValue(forKey: "FREEFALL_APP_VLLM_HTTP")
+        if let vllm {
+            env["FREEFALL_VLLM_BASE_URL"] = vllm.base
+            if vllm.requiresLANConsent { env["FREEFALL_APP_VLLM_HTTP"] = vllm.base }
+        }
         env.removeValue(forKey: ownerTokenEnv)  // only the token made for this launch
         let given = keys.filter { !$0.value.isEmpty }
         for (k, v) in given { env[k] = v }
@@ -560,7 +567,9 @@ public enum BrainLaunch {
     public static func command(install: Install?, bundlePath: String, uvCandidates: [String],
                                host: String, port: Int, providerSpec: String, extraArguments: [String] = [],
                                exists: (String) -> Bool) throws -> Command {
-        let serve = ["-m", "freefall.cli", "serve", "--host", host, "--port", String(port), "--app-provider", providerSpec]
+        // vLLM has no suggested model. The ID was explicitly saved for this endpoint.
+        let flag = providerSpec.hasPrefix("vllm:") ? "--provider" : "--app-provider"
+        let serve = ["-m", "freefall.cli", "serve", "--host", host, "--port", String(port), flag, providerSpec]
             + extraArguments
         return try pythonCommand(serve, install: install, bundlePath: bundlePath, uvCandidates: uvCandidates,
                                  exists: exists)
