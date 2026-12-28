@@ -536,6 +536,9 @@ pub struct SafetyEvent {
     /// target but was not sent after all: the overlay goes back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub withdrawn: Option<bool>,
+    /// The refused line, only to clients with the `refused.line` capability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

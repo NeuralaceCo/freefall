@@ -16,7 +16,15 @@ from ..act.quartz import DryRunBackend
 from ..act.events import sync_held
 from ..act.executor import Executor, ExecResult
 from ..brain import loop as loop_mod
-from ..brain.loop import NO_ACKNOWLEDGEMENT, QUESTION_TASK, STOPPED_BEFORE_SEND, TASK_COMMIT_ASK, Brain, global_shortcut
+from ..brain.loop import (
+    NO_ACKNOWLEDGEMENT,
+    QUESTION_TASK,
+    STOPPED_BEFORE_SEND,
+    TASK_COMMIT_ASK,
+    UNNAMED_POINT,
+    Brain,
+    global_shortcut,
+)
 from ..brain.prompt import BACKGROUND_HINT
 from ..clock import ActionTiming
 from ..commands import (
@@ -189,6 +197,8 @@ class WireGate(SafetyGate):
         return super().mouse_held(set(held) | self.reported_held())
 
     asked_cmd = None  # the last command the user was asked about
+    declined_cmd = None  # the last one the user said no to, or let time out
+    declined_unsure = False  # that line asked only because nothing told what it lands on
 
     async def ask(self, cmd, verdict):
         s = self.s
@@ -221,6 +231,9 @@ class WireGate(SafetyGate):
             countdown_s=60,
         )
         await s.label("Working")
+        if approved is not True:
+            self.declined_cmd = s.cmd_id
+            self.declined_unsure = verdict.reason in UNSURE_REASONS
         return approved is True
 
     async def finalize(self, cmd, v):
@@ -233,7 +246,13 @@ class WireGate(SafetyGate):
             risk=v.risk,
             reason=v.reason,
         )
-        return await super().finalize(cmd, v)
+        v = await super().finalize(cmd, v)
+        if v.action == "deny" and "refused.line" in getattr(s, "capabilities", ()):
+            # The line never reaches the client, so its History would not show
+            # it. Only to a client that asked: shipped Windows and Linux
+            # clients end their session on a field they do not know.
+            await s.emit("computer.safety.finished", cmd_id=s.cmd_id, withdrawn=True, line=cmd.raw, reason=v.reason)
+        return v
 
 
 class DryRunOnly(ValueError):
@@ -581,6 +600,13 @@ WINDOWS_REFUSALS = {
     "bad_command: no point for the click": "background_drag",
 }
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
+REFUSED = "command failed or denied"
+NOT_APPROVED = (
+    "{line} did not run: the user did not approve it. Do not send that line again. Try another way to do what the "
+    "user asked. If there is none, say what is left undone, then done."
+)
+# Why a line asked when nothing told what it lands on, as the gate words it.
+UNSURE_REASONS = {f"always asks: {UNNAMED_POINT}", "the focused element is unknown"}
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
 # After the app in front changes (the user switched, or an app came forward on
 # its own, with no line of the brain's to mark focus as moved), the report
@@ -693,7 +719,7 @@ def drive_step(cmd) -> str:
         if isinstance(keys, (list, tuple)):
             keys = "+".join(str(k) for k in keys)
         return f"pressing {keys}" if isinstance(keys, str) and keys else "pressing keys"
-    return {"type": "typing", "drag": "a drag", "open": "opening an app"}.get(cmd.verb, "a click")
+    return {"type": "typing", "el_type": "typing", "drag": "a drag", "open": "opening an app"}.get(cmd.verb, "a click")
 
 
 def drive_refused(cmd, consent: bool) -> str:
@@ -839,6 +865,7 @@ class SessionBrain(Brain):
     recording: Recording | None = None
     _recoveries = 0
     _refused_line = None  # the last action line, when the client refused it
+    _refused_why = REFUSED  # why that line's refusal stops the task
     stops_on_refused_line = False  # _dispatch below stops or recovers on each line
     # Planner turns of the last refused line and of the last line that ran:
     # a turn whose last line was refused counts as refused even when a line
@@ -1072,6 +1099,7 @@ class SessionBrain(Brain):
             self.executor.releasing = lambda: self._releasing
             self.executor.keys_elsewhere = self.keys_elsewhere
             self.executor.opened = self._key_app_opened
+        self._declined_lines: set[str] = set()  # not approved in this task (refuses_declined)
 
     def _may_have_sent(self, cmd, error):
         """A line the Windows app refused for another window in front, after
@@ -1323,6 +1351,8 @@ class SessionBrain(Brain):
             return  # too long for Windows Drive: no command id, the model splits it next turn
         if self.refuses_link_after_not_found(cmd, timing, assessment):
             return  # Drive: a name not found never turns into a web page or a download
+        if self.refuses_declined(cmd, timing, assessment):
+            return  # the user said no to this line already: never asked twice
         if not s.local:
             sync_held(self.executor.held, s.state.get("held", []))
         preview = await self._start_cmd(cmd, frame)
@@ -1343,7 +1373,7 @@ class SessionBrain(Brain):
             # The app refused this same line last time: skipping it now and
             # taking the `done` after it would end the task as if it had run.
             self._done_summary = None
-            self.killswitch.trigger("command failed or denied")
+            self.killswitch.trigger(self._refused_why)
             return
         if timing.extra.get("repeat_skipped") or timing.extra.get("skipped"):
             # The repeat guard skipped it, or a stop landed while it was gated
@@ -1362,6 +1392,8 @@ class SessionBrain(Brain):
             # A previous click may have succeeded. Its screen cannot verify the refused step.
             self._refused_turn = True
             self._refused_line = cmd.as_written
+            declined = not error and self.gate.declined_cmd == s.cmd_id
+            self._refused_why = f"you did not approve {drive_step(cmd)}" if declined else REFUSED
             if (
                 self._turn_actions
                 and self._turn_actions[-1] == cmd.as_written
@@ -1378,6 +1410,11 @@ class SessionBrain(Brain):
             elif error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
+            elif declined and self.may_try_another_way() and self._count_refusal() < MAX_RECOVERIES:
+                self._recoveries += 1
+                self._declined_lines.add(cmd.as_written)
+                await self._release_held_keys(timing, frame)  # a split hold shift + click: shift goes up
+                self.feedback.append(NOT_APPROVED.format(line=cmd.as_written))
             elif (why := covered(error, cmd, s)) and self._count_refusal() < MAX_RECOVERIES:
                 self._recoveries += 1
                 self.feedback.append(why)
@@ -1419,7 +1456,7 @@ class SessionBrain(Brain):
                 # copy of the last two: the turn ends as stuck with its reason.
                 pass
             else:
-                self.killswitch.trigger(timing.extra.get("stop_reason") or "command failed or denied")
+                self.killswitch.trigger(timing.extra.get("stop_reason") or self._refused_why)
         elif cmd.verb == "note":
             await s.publish_tasks()
         elif cmd.verb in MUTATING:
@@ -1436,6 +1473,35 @@ class SessionBrain(Brain):
                     x, y = ("x1", "y1") if cmd.verb == "drag" else ("x", "y")
                     hit = self._hit(cmd.args[x], cmd.args[y])
                 self.recording.acknowledge(cmd, hit)
+
+    def may_try_another_way(self) -> bool:
+        """The user said no to one line: does the planner get another turn?
+        Only when the line asked because nothing told what it lands on. A no to
+        a named risk (a delete, a send, quitting an app) is a no to the result,
+        and another way there would go around it. Not in a task list (a no
+        stops the list), and not for instant commands, routine steps and direct
+        `act` calls, which have no planner turn. Whatever it tries next goes
+        through the gate again."""
+        return self._turn_no >= 1 and self.gate.declined_unsure and getattr(self.executor.s, "list", None) is None
+
+    def refuses_declined(self, cmd, timing, assessment) -> bool:
+        """The same line again after the user did not approve it in this task:
+        the task stops, as it did at the first no, instead of asking twice."""
+        if cmd.as_written not in self._declined_lines:
+            return False
+        self._not_run(cmd)
+        if assessment is not None:
+            assessment.cancel()
+        timing.dispatched_t = self.clock.now()
+        timing.extra["verdict"] = "deny"
+        self.print(f"  REFUSED {cmd.verb}: the user did not approve this line before")
+        self._log("declined_line_again", line=cmd.verb)
+        self._finish_timing(timing)
+        self._done_summary = None
+        self._refused_turn = True
+        self.interrupt("command rejected")
+        self.killswitch.trigger(f"you did not approve {drive_step(cmd)}")
+        return True
 
     def refuses_link_after_not_found(self, cmd, timing, assessment) -> bool:
         """Drive, after `open "Name"` found no app: until a line runs, an

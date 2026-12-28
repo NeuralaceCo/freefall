@@ -653,6 +653,9 @@ public struct SafetyEvent: Codable, Equatable, Sendable {
     /// A second `computer.safety.finished` for a line that showed a target
     /// but was not sent after all (stale target, repeat guard, declined).
     public var withdrawn: Bool?
+    /// The line that was refused (blocked, or not approved), with `reason`.
+    /// No `computer.commands` brings it. Can hold typed text.
+    public var line: String?
 }
 
 public struct ConfirmRequest: Codable, Equatable, Sendable {
@@ -850,7 +853,8 @@ public enum Freefall {
     /// (no SystemSpeech, OpenAISpeech or VoicePlayer).
     public static let voiceOutput = false
     /// `focus.bundle`: every `ax_focus` names the app it was read in.
-    public static let capabilities = ["ax.query", "ax.elements", "live", "focus.bundle"] + (voiceOutput ? ["voice.out"] : [])
+    /// `refused.line`: a line the brain refused comes with its text, for History.
+    public static let capabilities = ["ax.query", "ax.elements", "live", "focus.bundle", "refused.line"] + (voiceOutput ? ["voice.out"] : [])
     /// Instant commands that need no model or key (src/freefall/instant.py).
     public static let instantExamples = ["scroll down", "next tab", "zoom in", "open Safari", "again"]
 }

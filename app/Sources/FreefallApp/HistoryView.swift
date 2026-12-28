@@ -121,7 +121,7 @@ struct HistoryView: View {
     /// it. Copied text is meant to be pasted into an issue or a chat, so it
     /// never carries what the task typed (public #2595).
     static func copyLog(_ t: TaskRecord) -> String {
-        t.persisted.steps.map { "\($0.line)\t\(String(format: "%.2f s", $0.totalMs / 1000))" }
+        t.persisted.steps.map { "\($0.line)\t\(String(format: "%.2f s", $0.totalMs / 1000))\($0.why.map { "\t\($0)" } ?? "")" }
             .joined(separator: "\n")
     }
 
@@ -160,7 +160,7 @@ struct HistoryView: View {
             Text("\(n)").font(T.mono).foregroundStyle(P.ink3).frame(width: 16, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
                 Text(s.line).font(T.mono).foregroundStyle(P.ink).lineLimit(1)
-                Text(s.text).font(T.caption).foregroundStyle(P.ink3).lineLimit(1)
+                Text(s.shown).font(T.caption).foregroundStyle(P.ink3).lineLimit(s.why == nil ? 1 : 4)
             }
             .frame(width: 170, alignment: .leading)
             Image(systemName: s.ok ? "checkmark" : "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(s.ok ? P.canopy : P.cutaway)
@@ -193,7 +193,7 @@ struct HistoryView: View {
         }
         .padding(.vertical, 9)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Action \(n), \(s.text), \(String(format: "%.1f", s.totalMs / 1000)) seconds: think \(Int(s.think ?? 0)) milliseconds, act \(Int(s.act ?? 0))")
+        .accessibilityLabel("Action \(n), \(s.shown), \(String(format: "%.1f", s.totalMs / 1000)) seconds: think \(Int(s.think ?? 0)) milliseconds, act \(Int(s.act ?? 0))")
     }
 }
 

@@ -16,6 +16,8 @@ struct Step: Identifiable, Codable, Equatable {
     var via = ""
     var see: Double?, send: Double?, think: Double?, act: Double?, app: Double?, check: Double?
     var waitedMs: Double?  // confirmation wait inside Act
+    var why: String?  // refused, so it never ran: "Not approved: ..."
+    var shown: String { why ?? text }
     var totalMs: Double { [see, send, think, act, app, check].compactMap { $0 }.reduce(0, +) }
 }
 
@@ -617,7 +619,7 @@ final class AppState: ObservableObject {
         }
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
-        let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
+        let storedCountdown = d.object(forKey: "countdown") as? Int ?? 10
         countdown = min(10, max(1, storedCountdown))
         showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true
         followCursor = d.object(forKey: "followCursor") as? Bool ?? true
@@ -1312,6 +1314,7 @@ final class AppState: ObservableObject {
             if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
             self?.commandDone(c, out)
         }
+        s.events.safety = { [weak self] e, finished in if finished { self?.lineRefused(e) } }
         s.events.error = { [weak self] e in
             if e.code == "insert" || e.code == "bad_event" { self?.insertFinished(ok: false, dryRun: false) }
             // The overlay shows the short line (ClientSession); when that
@@ -1934,6 +1937,14 @@ final class AppState: ObservableObject {
         TaskBook.record(s, session: brainSession, in: &tasks)
     }
 
+    /// A line the brain refused never comes as a command: kept as a failed step.
+    func lineRefused(_ e: SafetyEvent) {
+        guard let line = e.line else { return }
+        let s = Step(id: e.cmd_id, line: line, text: Step.words(for: line), status: .failed, ok: false,
+                     why: Step.refusal(e.reason ?? ""))
+        TaskBook.record(s, session: brainSession, in: &tasks)
+    }
+
     func clock(_ c: ClockReport) {
         guard let (i, j) = TaskBook.stepIndex(cmd: c.cmd_id, session: brainSession, in: tasks) else { return }
         tasks[i].steps[j].see = c.obs
@@ -1947,6 +1958,13 @@ final class AppState: ObservableObject {
 }
 
 extension Step {
+    /// The brain's reason for a refusal, as the row shows it.
+    static func refusal(_ reason: String) -> String {
+        let no = " (not confirmed)", asks = "always asks: "
+        let r = reason.hasPrefix(asks) ? String(reason.dropFirst(asks.count)) : reason
+        return r.hasSuffix(no) ? "Not approved: \(r.dropLast(no.count))" : "Blocked: \(r)"
+    }
+
     /// What history.json keeps of this step: a typed value only as its length
     /// ("Typed 12 chars"), never the text. The step on screen keeps the words
     /// until the app quits. Older files lose their typed text on the next save.
@@ -2032,8 +2050,9 @@ extension TaskRecord {
         let typed = steps.compactMap(\.typedText)
         var r = self
         r.steps = steps.map { s in
-            guard s.typedText == nil else { return s.persisted }
-            var kept = s
+            var kept = s.persisted
+            kept.why = s.why.map { Self.scrub($0, values: typed) }
+            guard s.typedText == nil else { return kept }
             kept.line = Self.scrub(s.line, values: typed)
             kept.text = Self.scrub(s.text, values: typed)
             return kept

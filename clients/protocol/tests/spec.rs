@@ -237,6 +237,7 @@ fn frames_parse_and_encode() {
             target: None,
             frame_seq: None,
             withdrawn: None,
+            line: None,
         },
     )
     .unwrap();
