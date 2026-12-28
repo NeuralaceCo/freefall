@@ -464,6 +464,18 @@ final class AppState: ObservableObject {
         }
     }
     @Published var liveProvider: String { didSet { defaults.set(liveProvider, forKey: "liveProvider") } }
+    /// A second model on OpenRouter looks at the screen and says whether the
+    /// task is done (Settings > Models). Off until turned on.
+    @Published var verifierOn: Bool {
+        didSet {
+            guard verifierOn != oldValue else { return }
+            defaults.set(verifierOn, forKey: "verifierOn")
+            brainSettingsChanged()
+        }
+    }
+    @Published var verifierModel: String { didSet { defaults.set(verifierModel, forKey: "verifierModel") } }
+    static let defaultVerifier = "deepseek/deepseek-v4.1-flash-1214"
+    static let verifierKey = "OPENROUTER_API_KEY"
     /// One line about the brain: who runs it, or what went wrong, in plain words.
     @Published var brainNote: String?
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
@@ -638,6 +650,8 @@ final class AppState: ObservableObject {
         privateApp = d.string(forKey: "privateApp") ?? ""
         consent = Disclosure.Consent()
         speechModel = LocalSpeechModel.named(d.string(forKey: "speechModel"))?.id ?? ""
+        verifierOn = d.bool(forKey: "verifierOn")
+        verifierModel = d.string(forKey: "verifierModel") ?? AppState.defaultVerifier
         liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         updateDaily = d.bool(forKey: "updateDailyCheck")  // off unless turned on
@@ -688,7 +702,18 @@ final class AppState: ObservableObject {
     /// The voice is set to stay on this Mac: the Whisper server or a speech
     /// model downloaded in Settings > Voice. Live, which streams the mic, stays off.
     var voiceKeptLocal: Bool { voiceLocal || !speechModel.isEmpty }
-    var brainArguments: [String] { BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments }
+    var brainArguments: [String] {
+        BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments
+            + (verifierSpec.map { ["--decider", $0] } ?? [])
+    }
+
+    /// The brain's decider for "Check the work with a second model"; nil while
+    /// that is off, has no key, or during the first look (which gets no keys).
+    var verifierSpec: String? {
+        guard verifierOn, !firstLook, keyIsSaved(Self.verifierKey) else { return nil }
+        let id = verifierModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "structured:openrouter:" + (id.isEmpty ? Self.defaultVerifier : id)
+    }
 
     /// What the connected brain says about its speech-to-text
     /// (`session.created.voice_local`); nil before it says so or for an older brain.
@@ -746,10 +771,10 @@ final class AppState: ObservableObject {
     @Published var brainReportsDecider: String?
 
     /// The safety checker: what the connected brain reported, else what the
-    /// brain the app starts will read (environment, then its config file).
+    /// brain the app starts will use (Settings, environment, then its config file).
     var deciderSpec: String? {
         if let reported = brainReportsDecider { return reported }
-        return Disclosure.deciderSpec(env: ProcessInfo.processInfo.environment, configText: brainConfigText)
+        return verifierSpec ?? Disclosure.deciderSpec(env: ProcessInfo.processInfo.environment, configText: brainConfigText)
     }
 
     var brainConfigText: String? {
@@ -845,10 +870,12 @@ final class AppState: ObservableObject {
     }
 
     /// Keychain accounts handed to the brain we start, as environment variables
-    /// of that process only: the selected provider's, the Live model's, and
-    /// OpenAI's (speech-to-text, safety checker). Read only for our own brain.
+    /// of that process only: the selected provider's, the Live model's,
+    /// OpenAI's (speech-to-text, safety checker) and the second model's while
+    /// it is on. Read only for our own brain.
     var keyAccountsForBrain: [String] {
-        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
+        let keys = BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
+        return verifierSpec == nil || keys.contains(Self.verifierKey) ? keys : keys + [Self.verifierKey]
     }
 
     /// The brain URL as Settings > Brain checks it (plain ws:// rules).

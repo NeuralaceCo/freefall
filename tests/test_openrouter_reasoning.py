@@ -16,6 +16,9 @@ from unittest.mock import patch
 import httpx
 import pytest
 
+from freefall.config import Config
+from freefall.decide import get_decider
+from freefall.providers import get_provider
 from freefall.providers.base import Message, ProviderError
 from freefall.providers.openrouter import REASONING_HEADROOM, OpenRouterProvider
 
@@ -109,3 +112,9 @@ def test_a_refusal_after_text_is_not_retried():
     with pytest.raises(ProviderError, match="(?i)reasoning is mandatory"):
         run(provider(), replies)
     assert len(replies) == 1
+
+
+def test_a_decider_thinks_from_the_first_request_and_the_planner_does_not():
+    cfg = Config(provider="openrouter:x/y")
+    assert get_decider("structured:openrouter:x/y", cfg).provider.reasoning_required
+    assert not get_provider("openrouter:x/y", cfg).reasoning_required

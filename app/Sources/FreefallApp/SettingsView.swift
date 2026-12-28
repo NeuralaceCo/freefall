@@ -241,6 +241,26 @@ struct SettingsView: View {
     var models: some View {
         Form {
             brainSection
+            Section(header: FormHeader("Second model")) {
+                Toggle(isOn: $state.verifierOn) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Check the work with a second model")
+                        Text("After each action, and before a task ends, this model gets your screen, the task and the steps so far through OpenRouter and says whether the task is done. While Safety checks is on, it also judges how risky an action is. OpenRouter bills your key for it.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
+                }
+                if state.verifierOn {
+                    LabeledContent("OpenRouter model") {
+                        TextField("OpenRouter model", text: $state.verifierModel, prompt: Text(AppState.defaultVerifier))
+                            .labelsHidden().font(T.mono).textFieldStyle(.roundedBorder).frame(width: 290)
+                            .onSubmit { state.brainSettingsChanged() }
+                    }
+                    if !state.keyIsSaved(AppState.verifierKey) {
+                        Text("Nothing is checked until you save \(AppState.verifierKey) below.")
+                            .font(T.callout).foregroundStyle(P.hold)
+                    }
+                }
+            }
             Section(header: FormHeader("API keys")) {
                 Picker("Key", selection: $keyAccount) {
                     ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono) }
@@ -263,7 +283,7 @@ struct SettingsView: View {
                     }
                 }
                 if keyDraft.saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(.red) }
-                Text("Keys stay in your login Keychain. Freefall hands the selected model's key (and the OpenAI key, for voice) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
+                Text("Keys stay in your login Keychain. Freefall hands the selected model's key (and the OpenAI key, for voice, and the OpenRouter key, for the second model while it is on) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
         }

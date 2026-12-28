@@ -137,4 +137,9 @@ class StructuredDecider:
 def create(spec_rest, config):
     from ..providers import get_provider
 
-    return StructuredDecider(get_provider(spec_rest, config))
+    provider = get_provider(spec_rest, config)
+    if spec_rest.lower().startswith("openrouter:"):
+        # Judging a screenshot needs a little thinking: DeepSeek v4.1 Flash got
+        # 93 of 96 "is it done" answers right with it, 37 of 48 without.
+        provider.reasoning_required = True
+    return StructuredDecider(provider)
