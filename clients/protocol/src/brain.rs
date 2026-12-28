@@ -60,6 +60,9 @@ pub struct SessionCreate {
     pub capture: Option<Capture>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmations: Option<bool>,
+    /// false: every safety check off. Only the app that started the brain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safety_checks: Option<bool>,
     /// Absent: the brain assumes its own OS.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform: Option<Platform>,

@@ -43,7 +43,7 @@ from ..open_links import SCHEME, planner_link
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
-from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
+from ..safety.gate import MODIFIER_KEYS, SafetyGate, Verdict, _unside
 from ..tasks.routines import Recording
 
 
@@ -144,10 +144,14 @@ def _reported_name(name: str) -> str:
     return _unside(normalize_key(k) or k)
 
 
+CHECKS_OFF = "safety checks off"
+
+
 class WireGate(SafetyGate):
     def __init__(self, session, decider):
         self.s = session
         cfg = session.cfg
+        self.checks = getattr(session, "safety_checks", True)
         live = session.mode != "dry-run"
         super().__init__(
             decider,
@@ -159,7 +163,7 @@ class WireGate(SafetyGate):
             # drive mode, sends, deletes, purchases, payments and credentials
             # are always risk-checked, whatever the config file says; they ask
             # first unless the user turned confirmations off in the app.
-            mode=cfg.risk_check if not live else "mutating",
+            mode="off" if not self.checks else (cfg.risk_check if not live else "mutating"),
             confirmations=getattr(session, "confirmations", True),
             platform=getattr(session, "platform", None),
             fast_path=cfg.risk_fast_path,
@@ -195,6 +199,19 @@ class WireGate(SafetyGate):
 
     def mouse_held(self, held=()):
         return super().mouse_held(set(held) | self.reported_held())
+
+    # Safety checks off in the app (session.create `safety_checks` false): every
+    # line runs, none is asked about or blocked. A line the brain itself drops
+    # (a repeated action) still drops.
+    async def assess(self, cmd, *args, **kwargs):
+        if not self.checks:
+            return Verdict("allow", CHECKS_OFF, confirmed=True)
+        return await super().assess(cmd, *args, **kwargs)
+
+    def in_order_verdict(self, cmd, v):
+        if not self.checks:
+            return v if v.action == "deny" else Verdict("allow", CHECKS_OFF, confirmed=True)
+        return super().in_order_verdict(cmd, v)
 
     asked_cmd = None  # the last command the user was asked about
     declined_cmd = None  # the last one the user said no to, or let time out

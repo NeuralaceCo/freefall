@@ -320,12 +320,13 @@ import Testing
         let screen = try JSONSerialization.jsonObject(with: JSONEncoder().encode(
             SessionCreate(displays: [d], mode: .background, inputBackend: "ax+pid"))) as? [String: Any]
         #expect(screen?["capture"] as? String == "screen")
-        #expect(screen?["confirmations"] == nil)  // default on: not sent
+        #expect(screen?["confirmations"] == nil && screen?["safety_checks"] == nil)  // default on: not sent
         let priv = try JSONSerialization.jsonObject(with: JSONEncoder().encode(
             SessionCreate(displays: [d], mode: .background, inputBackend: "ax+pid", targetApp: "FixtureApp",
-                          capture: .app, confirmations: false))) as? [String: Any]
+                          capture: .app, confirmations: false, safetyChecks: false))) as? [String: Any]
         #expect(priv?["capture"] as? String == "app")
         #expect(priv?["confirmations"] as? Bool == false)
+        #expect(priv?["safety_checks"] as? Bool == false)
     }
 
     /// Public #1250: the planner, safety check and speech-to-text a connected

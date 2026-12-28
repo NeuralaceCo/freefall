@@ -123,12 +123,20 @@ struct SettingsView: View {
 
     var safetySection: some View {
         Section(header: FormHeader("Safety")) {
+            Toggle(isOn: $state.safetyChecks) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Safety checks")
+                    Text("Off: Freefall never asks and never blocks an action, including sending, deleting, paying, entering passwords and running commands. Esc twice still stops it.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
+            }
             Toggle(isOn: $state.confirmRisky) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Ask before sending, deleting, paying or entering a password")
                     Text("Off: Freefall asks only before quitting an app or closing a window or tab.").font(T.callout).foregroundStyle(P.ink2)
                 }
             }
+            .disabled(!state.safetyChecks)
             Stepper(value: $state.countdown, in: 1...10) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack { Text("Countdown"); Spacer(); Text("\(state.countdown) s").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2) }

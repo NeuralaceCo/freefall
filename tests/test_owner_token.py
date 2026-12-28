@@ -109,9 +109,11 @@ def test_another_client_cannot_turn_confirmations_off_or_allow_drive(token):
     make the brain's own settings stricter."""
 
     async def run():
-        async with client("background", owner_token=token, drive_consent=True, confirmations=False) as (ws, s):
+        async with client(
+            "background", owner_token=token, drive_consent=True, confirmations=False, safety_checks=False
+        ) as (ws, s):
             assert not s.owner
-            assert s.confirmations is True
+            assert s.confirmations is True and s.safety_checks is True
             assert s.consent is False
             with pytest.raises(ValueError):
                 s.validate_mode("drive")
