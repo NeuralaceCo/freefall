@@ -5,6 +5,18 @@ What was changed in Freefall for running it on our own vLLM model, why, and how 
 
 ## 2026-12-29
 
+### Saving a key no longer freezes Freefall (`fe5ac4e`)
+- **What:** Freefall reads the focus in its own windows on the main thread.
+- **Why:** a background check was reading the password field in Settings while Save closed the session. Each waited for a lock the other held, and the app froze for good. The bug was there before this branch.
+- **Undo:** in `SecureFieldMask.swift`, make `probeFocused` call `focusedField(scope, liveAX)` again.
+
+### A second model checks the work (`012212f`)
+- **What:** Settings > Models > "Check the work with a second model", off by default. It looks at the screen after each action and before a task ends, through OpenRouter. The model is a text field: `deepseek/deepseek-v4.1-flash-1214` unless changed. While Safety checks is on, it also scores how risky an action is.
+- **Why:** with our own server as the model, the check was the offline `local` one, which cannot see the screen and always answers "unsure".
+- **Measured on drawn screens:** DeepSeek v4.1 Flash with a little thinking 93 of 96 right, about 1 s; without thinking 37 of 48; Gemini 3.8 Flash 46 of 48, about 3 s and 41 times the price per token. All 3 DeepSeek misses were finished tasks it was unsure about, never an unfinished one it called done.
+- **Side effect:** every `structured:openrouter:` checker now thinks a little, also one set in the config file.
+- **Undo:** turn the setting off. In code: `verifierOn`, `verifierModel` and `verifierSpec` in `AppState.swift`, "Second model" in `SettingsView.swift`, and `reasoning_required` in `decide/structured.py`.
+
 ### The model gets the names of what it acted on (`c1e014b`)
 - **What:** each past click or typed text goes back to the model with the element's name and type from the accessibility table, as `labels`.
 - **Why:** the model was trained on "Clicked 'Save' (button)." and only saw "Executed left_click.".
@@ -40,4 +52,4 @@ What was changed in Freefall for running it on our own vLLM model, why, and how 
 
 ## Decided, not built
 
-- **Verifier:** start with Gemini 3.8 Flash. Qwen4 later, once checking works: beside the current model there are about 24 GiB free on the GPU, and the 35B FP8 build needs more.
+- **Qwen4 as the second model:** later, on our own server. Beside the current model there are about 24 GiB free on the GPU, and the 35B FP8 build needs more.
