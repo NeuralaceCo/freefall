@@ -66,6 +66,14 @@ KEEP_GOING = re.compile(
     re.I,
 )
 
+# Said while a task runs, this changes that task instead of queueing a new one.
+# shortcut: English openers only, add the other languages of utterance.is_stop when asked for.
+CORRECTION = re.compile(
+    r"^\s*(?:no|nope|sorry|actually|instead|i (?:meant|mean)|not (?:that|this|the)\b[^,.]*)(?:[\s,.!]+(?=\w))"
+    r"|\binstead[\s.!]*$",
+    re.I,
+)
+
 # How a task of a list ended, from its run's status.
 OK = "done"
 SKIPPED = "skipped"  # the user dismissed or finished it from the list before it started

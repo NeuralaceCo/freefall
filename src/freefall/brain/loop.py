@@ -1060,6 +1060,7 @@ class Brain:
         # reads it: the safety checker's context keeps the bare lines.
         self._confirmed_named: dict[int, str] = {}
         self.feedback: list[str] = []
+        self._corrected = False  # `correct` ran since this turn started
         self.transcript: list[str] = []
         self.hints: list[str] = []
         # Hints that go to the model but stay out of run logs (the user's memory).
@@ -1373,6 +1374,14 @@ class Brain:
             if text.strip() != self.task.strip():
                 self.feedback.append(f"The user finished speaking; full request: {text!r}")
                 self.task = text
+
+    def correct(self, text: str) -> None:
+        """The user changed the running task ("no, the other one"): the rest
+        of this turn is dropped and the next one plans the task as corrected."""
+        self.task = f'{self.task.rstrip(" .")}. The user then said: "{text}"'
+        self._corrected = True
+        self._still_streak, self._prev_turn_lines = 0, None
+        self.interrupt("correction")
 
     def _cursor_px(self, frame: Frame) -> tuple[int, int] | None:
         if not self.cursor or frame.display is None:
@@ -3544,6 +3553,8 @@ class Brain:
         logged = build_context(
             **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
         )
+        news = " ".join(self.feedback[-6:])
+        restated = build_context(**{**parts, "task": f"{self.task.rstrip(' .')}. {news}"}) if news else ""
         self.feedback = []
         images = list(frames) + self.extra_images
         self.extra_images = []
@@ -3558,7 +3569,7 @@ class Brain:
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
         )
-        messages = [Message("system", prompt), Message("user", context)]
+        messages = [Message("system", prompt), Message("user", context, restated, self._hit)]
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
             f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
@@ -5085,6 +5096,7 @@ class Brain:
                 await asyncio.sleep(0.1)
         self.interrupted.clear()
         self._interrupt_reasons.clear()
+        self._corrected = False
         if rejected and REJECTED_FEEDBACK not in self.feedback and not self._refused_may_have_run:
             self.feedback.append(REJECTED_FEEDBACK)
         self._refused_may_have_run = False
@@ -5233,7 +5245,7 @@ class Brain:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     raise
-                done = p is not None and p >= self.cfg.early_done_threshold
+                done = p is not None and p >= self.cfg.early_done_threshold and not self._corrected
                 timed_out = self.clock.now() - start > self.cfg.max_seconds
                 if self.killswitch.stopped or done or timed_out:
                     # The turn's lines are still held: drop them unrun.
@@ -5341,6 +5353,8 @@ class Brain:
             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
                 break
+            if self._corrected:
+                self._done_summary = None  # it was about the task before the correction
             if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
                 # Answered (or nothing more to look at): the user acts next.
                 # Nothing changed on screen, so there is nothing to verify.
@@ -5428,6 +5442,9 @@ class Brain:
                 if self.killswitch.stopped:  # Esc twice during the step_done check: not done
                     result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
                     break
+                if self._corrected:  # while the check ran
+                    self._done_summary = None
+                    continue
                 result.verified_p = p
                 if p is None and self.killswitch.stopped:  # a stop while waiting to ask again
                     result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
@@ -5449,9 +5466,7 @@ class Brain:
                         break
                     if not self.cfg.dry_run and turn < self.cfg.max_turns:
                         self.print(f"not done yet: step_done p={p:.2f} < {self.cfg.done_threshold}, continuing")
-                        self.feedback.append(
-                            f"Verifier thinks the task is not done yet (p={p:.2f}). Check the screen and continue."
-                        )
+                        self.feedback.append("This is not finished yet. Look at the screen and do what is left.")
                         self._done_summary = None
                         continue
                     why = "dry-run: the screen never changes" if self.cfg.dry_run else "no turns left"

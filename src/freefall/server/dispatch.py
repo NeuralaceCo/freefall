@@ -619,8 +619,8 @@ WINDOWS_REFUSALS = {
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 REFUSED = "command failed or denied"
 NOT_APPROVED = (
-    "{line} did not run: the user did not approve it. Do not send that line again. Try another way to do what the "
-    "user asked. If there is none, say what is left undone, then done."
+    "The user did not allow your last action ({line} did not run). Do not do it again. Do this another way, such as "
+    "a menu or a keyboard shortcut. If there is no other way, say what is left undone, then done."
 )
 # Why a line asked when nothing told what it lands on, as the gate words it.
 UNSURE_REASONS = {f"always asks: {UNNAMED_POINT}", "the focused element is unknown"}

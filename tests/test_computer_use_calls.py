@@ -89,6 +89,91 @@ def test_what_cannot_run_is_said_never_run():
         read(call("terminate", status="failure"))
 
 
+def test_feedback_reaches_a_model_that_reads_only_the_first_message(monkeypatch):
+    sent = []
+
+    def serve(request):
+        sent.append(json.loads(request.content)["messages"])
+        event = {"choices": [{"delta": {"content": call("left_click", coordinate="[1, 1]")}}]}
+        return httpx.Response(200, text=f"data: {json.dumps(event)}\n\ndata: [DONE]\n\n")
+
+    monkeypatch.setattr(_http, "client", lambda *a, **k: httpx.AsyncClient(transport=httpx.MockTransport(serve)))
+    p = get_provider("vllm:m", Config())
+
+    def hit(x, y):
+        return {"role": "AXButton", "title": "Save"} if len(sent) == 1 else None
+
+    async def go():
+        for turn, news in ((1, ""), (2, "Task: x. It failed.\nTurn 2 of 9."), (3, "")):
+            messages = [Message("system", "s"), Message("user", f"Task: x\nTurn {turn} of 9.", news, hit)]
+            async for _ in p.stream(messages, images=[Frame(b"%d" % turn, 100, 100, 0.0)]):
+                pass
+
+    asyncio.run(go())
+    first = [m[1]["content"] for m in sent]
+    assert [c[1]["text"] for c in first] == [
+        "Task: x\nTurn 1 of 9.",
+        "Task: x. It failed.\nTurn 2 of 9.",
+        "Task: x\nTurn 3 of 9.",
+    ]
+    assert first[0][0] == first[1][0] == first[2][0]  # the first screenshot stays the first
+    assert [m["role"] for m in sent[2]] == ["system"] + ["user", "assistant"] * 2 + ["user"]
+    assert sent[2][2]["labels"] == [{"name": "Save", "etype": "button"}] and "labels" not in sent[2][4]
+
+
+def test_past_actions_carry_the_names_of_what_they_hit():
+    els = [
+        {"role": "AXTextField", "title": "To", "value": "typed secret", "x": 0, "y": 0, "w": 50, "h": 50},
+        {"role": "AXButton", "id": "_NS:8", "x": 50, "y": 0, "w": 50, "h": 50},
+    ]
+
+    def at(x, y):
+        return next((e for e in els if e["x"] <= x < e["x"] + e["w"] and e["y"] <= y < e["y"] + e["h"]), None)
+
+    c = ComputerUseCalls()
+
+    def labels(*calls):
+        c.begin((100, 100), "pixels", at)
+        c.feed("\n".join(calls))
+        assert len(c.labels) == len(c.calls) == len(calls)
+        return c.labels
+
+    field, button, nothing = "[100, 100]", "[700, 100]", "[100, 900]"
+    typing = call("type", text="hi")
+    assert labels(typing, call("left_click", coordinate=field), typing) == [
+        None,
+        {"name": "To", "etype": "text field"},
+        {"field": "To"},
+    ]
+    assert labels(typing) == [{"field": "To"}]  # still that field on the next turn
+    assert labels(call("key", keys='["tab"]'), typing) == [None, None]  # the focus may have moved
+    assert labels(call("left_click", coordinate=button), typing) == [{"name": "", "etype": "button"}, None]
+    assert labels(call("left_click", coordinate=nothing), call("left_click", coordinate="[1]")) == [None, None]
+
+
+def test_a_refused_done_is_not_shown_to_the_model_again(monkeypatch):
+    sent = []
+
+    def serve(request):
+        sent.append(json.loads(request.content)["messages"])
+        event = {"choices": [{"delta": {"content": call("terminate", status="success")}}]}
+        return httpx.Response(200, text=f"data: {json.dumps(event)}\n\ndata: [DONE]\n\n")
+
+    monkeypatch.setattr(_http, "client", lambda *a, **k: httpx.AsyncClient(transport=httpx.MockTransport(serve)))
+    p = get_provider("vllm:m", Config())
+
+    async def go():
+        for turn, news in ((1, ""), (2, "Task: x. Not finished.")):
+            messages = [Message("system", "s"), Message("user", f"Task: x\nTurn {turn} of 9.", news)]
+            assert "".join([t async for t in p.stream(messages, images=[Frame(b"jpeg", 100, 100, 0.0)])]).startswith(
+                "done"
+            )
+
+    asyncio.run(go())
+    assert [m["role"] for m in sent[1]] == ["system", "user"]
+    assert sent[1][1]["content"][1]["text"] == "Task: x. Not finished."
+
+
 def test_history_reaches_the_model_and_only_for_tool_call_models(monkeypatch):
     replies = [call("left_click", coordinate="[1, 1]"), call("wait", time="1"), call("terminate", status="success")]
     sent = []

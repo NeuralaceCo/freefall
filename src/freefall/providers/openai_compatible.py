@@ -113,8 +113,18 @@ class OpenAICompatibleProvider:
         if self._history and _turn_line(self._history[-2]) == _turn_line(asked):
             del self._history[-2:]  # the same turn planned again: that reply never ran
         payload["messages"][-1:-1] = self._history
+        if self._history or self._calls.calls:
+            # These models' server reads the first message's text and no other:
+            # it carries this turn's text, or feedback would never arrive.
+            text = messages[-1].restated or messages[-1].content
+            first = (self._history or [asked])[0]["content"]
+            payload["messages"][-1 - len(self._history)] = {
+                "role": "user",
+                "content": text if isinstance(first, str) else [*first[:-1], {"type": "text", "text": text}],
+            }
         calls = self._calls
-        calls.begin((images[-1].width, images[-1].height) if images else None, self.coordinate_space)
+        size = (images[-1].width, images[-1].height) if images else None
+        calls.begin(size, self.coordinate_space, messages[-1].element_at)
         try:
             async for text in self._text(payload):
                 if text := calls.feed(text):
@@ -122,8 +132,13 @@ class OpenAICompatibleProvider:
             if text := calls.finish():
                 yield text
         finally:
-            if calls.calls:
-                self._history += [asked, {"role": "assistant", "content": "\n".join(calls.calls)}]
+            # Planned again after it said done: that done was refused. Seeing it,
+            # the model only says it again.
+            if calls.calls and not calls.ended:
+                reply = {"role": "assistant", "content": "\n".join(calls.calls)}
+                if any(calls.labels):
+                    reply["labels"] = calls.labels  # one per call, as that server requires
+                self._history += [asked, reply]
         self.timing.mark_done()
 
     async def _text(self, payload: dict) -> AsyncIterator[str]:

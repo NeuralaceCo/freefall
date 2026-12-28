@@ -6,6 +6,7 @@ Kept dependency-free so every module (and every provider adapter) can import it.
 from __future__ import annotations
 
 import base64
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -16,6 +17,12 @@ class Message:
 
     role: Literal["system", "user", "assistant"]
     content: str
+    # `content` with this turn's feedback in the task line, for a model that
+    # takes its task from the first message only ("": no feedback).
+    restated: str = ""
+    # The element of this turn's accessibility table under a screenshot pixel
+    # (an elements.py dict), for a model that reads what its past actions hit.
+    element_at: Callable[[int, int], dict | None] | None = None
 
 
 @dataclass

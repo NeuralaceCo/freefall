@@ -1549,7 +1549,8 @@ class Session:
         (public #95), as within one task.
 
         A request the user types or says while a planner task or a task list
-        runs is queued after it (queue_next), not refused as busy. Live
+        runs is queued after it (queue_next), not refused as busy; one that
+        corrects the running task (queue.CORRECTION) changes that task. Live
         delegation and MCP clients are still refused (they watch or poll the
         task they asked for), and so are instant commands and routines (they
         run as themselves, now or never)."""
@@ -1561,6 +1562,10 @@ class Session:
             and not (self.stopping or self.acting)
             and self.plain_request(text, provider)
         ):
+            if self.planning is not None and self.current and queue.CORRECTION.search(text):
+                self.planning.correct(text.strip())
+                log("the running task was corrected")
+                return self.describe(self.tasks.get(self.current))
             return await self.queue_next(text, mode, provider, decider, user)
         self.idle()
         if not text.strip():

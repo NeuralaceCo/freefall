@@ -30,7 +30,7 @@ def test_a_failed_verifier_check_does_not_reset_repeated_actions():
     brain, provider, backend, _ = _live('type "video"\ndone "opened"\n', max_turns=6)
     result = asyncio.run(brain.run("open the video"))
     assert result.status == "stuck" and result.turns == 3 and len(provider.calls) == 3
-    assert "Verifier thinks" in provider.calls[1]["messages"][1].content
+    assert "This is not finished yet" in provider.calls[1]["messages"][1].content
     feedback = provider.calls[2]["messages"][1].content
     assert "done after typing exactly the same text" in feedback and "exactly the same actions" in feedback
 

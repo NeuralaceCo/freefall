@@ -429,7 +429,7 @@ def test_done_with_low_step_done_keeps_going_in_live_mode():
     brain.cfg.dry_run = False
     result = asyncio.run(brain.run("t"))
     assert len(provider.calls) == 2
-    assert "not done yet" in provider.calls[1]["messages"][1].content
+    assert "not finished yet" in provider.calls[1]["messages"][1].content
     assert result.status == "unverified" and "no turns left" in result.error
 
 

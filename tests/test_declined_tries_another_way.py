@@ -54,7 +54,7 @@ def test_a_no_lets_the_planner_try_another_way(monkeypatch):
     state, _, sent, asks, refused, seen = drive(monkeypatch, [[CLICK, 'type "a"'], ["scroll 60 60 0 300", 'done "x"']])
     assert state == "done" and sent == ["scroll 60 60 0 300", 'done "x"']  # the rest of the refused turn is dropped
     assert len(asks) == 1
-    assert f"{CLICK} did not run: the user did not approve it" in seen[1][1]
+    assert f"The user did not allow your last action ({CLICK} did not run)" in seen[1][1]
     ((line, reason, withdrawn),) = refused
     assert line == CLICK and reason.endswith("(not confirmed)") and withdrawn is True
 

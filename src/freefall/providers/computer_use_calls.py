@@ -24,7 +24,7 @@ import json
 import math
 import re
 
-from ..commands import GRID, MAX_TYPE_CHARS, MAX_WAIT_MS, NORM1000, quote
+from ..commands import GRID, MAX_TYPE_CHARS, MAX_WAIT_MS, NORM1000, element_role, quote
 from .base import ProviderError
 from .gemini_computer_use import format_say, normalize_gemini_key
 
@@ -44,6 +44,19 @@ CLICKS = {
     "triple_click": "click {} {} left x3",
     "mouse_move": "move {} {}",
 }
+# Element roles (elements.py, without "AX") -> the types these models were trained on.
+TYPES = {
+    **dict.fromkeys(
+        ("textfield", "textarea", "searchfield", "securetextfield", "field", "password", "password text"), "text field"
+    ),
+    **dict.fromkeys(("popupbutton", "combobox"), "combo box"),
+    **dict.fromkeys(("button", "menubutton", "disclosuretriangle"), "button"),
+    **dict.fromkeys(("menuitem", "menubaritem"), "menu item"),
+    **dict.fromkeys(("radiobutton", "radio"), "radio"),
+    **{t: t for t in ("link", "checkbox", "tab", "cell", "image", "slider", "heading")},
+    "row": "list item",
+    "statictext": "label",
+}
 
 
 class ComputerUseCalls:
@@ -51,14 +64,18 @@ class ComputerUseCalls:
 
     def __init__(self) -> None:
         self.pointer = (MAX_POINT / 2, MAX_POINT / 2)  # on the grid; scroll and drag start here
+        self.field = ""  # the text field clicked last: what is typed goes there
         self.begin(None, "")
 
-    def begin(self, size: tuple[int, int] | None, space: str) -> None:
-        """A new reply, about a screenshot of `size`, read by a parser in `space`."""
-        self.size, self.space = size, space
+    def begin(self, size: tuple[int, int] | None, space: str, element_at=None) -> None:
+        """A new reply, about a screenshot of `size`, read by a parser in
+        `space`. `element_at`: types.Message."""
+        self.size, self.space, self.element_at = size, space, element_at
+        self.labels: list[dict | None] = []  # what each of `calls` acted on
         self.buffer = ""
         self.line_start = True
         self.calls: list[str] = []  # as the model wrote them, for the history
+        self.ended = False  # it said the task is done
 
     def feed(self, text: str) -> str:
         self.buffer += text
@@ -74,6 +91,7 @@ class ComputerUseCalls:
                     break
                 call = self.buffer[pos : end.end()].strip()
                 self.calls.append(call)
+                self.labels.append(self._label(call))
                 out += self.buffer[:pos] + "\n".join(self._lines(call)) + "\n"
                 self.buffer, pos = self.buffer[end.end() :], 0
                 continue
@@ -96,6 +114,25 @@ class ComputerUseCalls:
         if self.space == NORM1000:
             return tuple(round(v * GRID / MAX_POINT) for v in point)
         return tuple(min(n - 1, round(v * n / MAX_POINT)) for v, n in zip(point, self.size))
+
+    def _label(self, call: str) -> dict | None:
+        """What a call acts on, by its name on screen: the model's history then
+        reads "Clicked 'Save' (button)." instead of "Executed left_click."."""
+        args = dict(_PARAM.findall(call))
+        action, point = args.get("action", "").strip(), _point(args.get("coordinate"))
+        if action == "type":
+            return {"field": self.field} if self.field else None
+        if action not in CLICKS or point is None or self.size is None or self.element_at is None:
+            if action not in ("wait", "mouse_move"):
+                self.field = ""  # a key or a drag may have moved the focus
+            return None
+        x, y = (min(n - 1, round(v * n / MAX_POINT)) for v, n in zip(point, self.size))
+        el = self.element_at(x, y) or {}
+        name = next((el[k] for k in ("title", "label", "placeholder", "help") if el.get(k)), "")
+        etype = TYPES.get(element_role(el), "") if el else ""
+        if action != "mouse_move":
+            self.field = name if etype in ("text field", "combo box") else ""
+        return {"name": name, "etype": etype} if name or etype else None
 
     def _lines(self, call: str) -> list[str]:
         args = dict(_PARAM.findall(call))
@@ -133,6 +170,7 @@ class ComputerUseCalls:
         if action == "terminate":
             if args.get("status", "").strip() != "success":
                 raise ProviderError("the model gave up: it reported that it could not finish the task")
+            self.ended = True
             return ['done "Task complete."']
         return [_unsupported(action, args.get("text", ""))]
 
