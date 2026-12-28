@@ -62,6 +62,23 @@ import Testing
         #expect(model.state == .idle && model.labelText.isEmpty)
     }
 
+    @Test func wordsSoFarReplaceListeningOnlyWhileTalking() throws {
+        let s = session()
+        let model = try #require(s.overlay?.model)
+        func words(_ text: String) {
+            s.handle(Envelope(type: EventType.liveTranscript, ts: 0, data: ["role": "user", "text": .string(text), "final": false]))
+        }
+        model.set(state: .listening)
+        words("Open the Zen")
+        #expect(model.state == .listening && model.labelText == "Open the Zen" && model.bubble == nil)
+        words("Open the Zen browser and then go to the YouTube home page please")
+        #expect(model.labelText.count <= 48)
+        #expect(model.labelText.hasPrefix("…") && model.labelText.hasSuffix("home page please"))
+        model.set(state: .thinking)  // released
+        words("late")
+        #expect(model.state == .thinking && model.labelText == "Thinking")
+    }
+
     /// The app's stall stop closes the mic before the brain says Live is
     /// off: the app's answer wins, so the pill does not claim it still hears.
     @Test func theAppsClosedMicrophoneWinsOverLiveStillOn() throws {

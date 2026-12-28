@@ -387,6 +387,8 @@ SHUTDOWN_CLOSE_WAIT_S = 0.5
 
 # Longest push to talk transcribed (24 kHz PCM16 in the buffer); also DeepSeek's cap.
 MAX_TALK_S = 120
+HEARD_STEP = 24000  # bytes (0.5 s): new speech before the words so far are read again
+HEARD_WINDOW = 24000 * 2 * 10  # the words so far come from the last 10 s: the app shows only their end
 
 
 # A push-to-talk recording cut off after its first word (public #3439).
@@ -473,6 +475,9 @@ class Session:
         # (audio/early.py); one per recording, handed to listen() at the end.
         # It only transcribes: nothing is planned or run before the release.
         self.early = None
+        # The words so far, shown while the user talks (show_heard).
+        self.hearing = None
+        self.heard_bytes = 0
         # Set while an instant open in Background runs its one line: the
         # client brings that app forward (WireSink, `activate`).
         self.activate_open = False
@@ -825,6 +830,7 @@ class Session:
                 self.start_warming()  # the first audio of a request: the user is talking
             self.audio.extend(payload)
             self.feed_early(payload)
+            self.feed_heard()
             return
         if kind != 1 or (self.ring.newest() and seq <= self.ring.seq):
             raise ValueError("invalid frame kind or sequence")
@@ -896,6 +902,7 @@ class Session:
     def drop_audio(self):
         """Discard the push to talk recording so far, and its early transcription."""
         self.audio.clear()
+        self.stop_heard()
         if self.early is not None:
             self.early.cancel()
             self.early = None
@@ -933,6 +940,29 @@ class Session:
             except Exception:
                 return  # a bad setting or STT: transcribe at release as before
         self.early.feed(payload, self.audio)
+
+    def feed_heard(self) -> None:
+        """Read the words so far while the user talks. Only with speech-to-text
+        on this computer: a cloud service would get the recording again and again."""
+        if len(self.audio) - self.heard_bytes < HEARD_STEP or (self.hearing and not self.hearing.done()):
+            return
+        if voice_stays_local(self.cfg):
+            self.heard_bytes = len(self.audio)
+            self.hearing = asyncio.create_task(self.show_heard(bytes(self.audio[-HEARD_WINDOW:])))
+
+    async def show_heard(self, pcm: bytes) -> None:
+        # Shown only: the request is transcribed, and any problem said, at release.
+        with suppress(Exception):
+            if heard_speech(pcm, 24000):
+                text = clean_transcript(await self.speech().transcribe(pcm, 24000))
+                if text:
+                    await self.emit("live.transcript", role="user", text=text, final=False)
+
+    def stop_heard(self) -> None:
+        if self.hearing is not None:
+            self.hearing.cancel()
+            self.hearing = None
+        self.heard_bytes = 0
 
     async def transcribe(self, pcm: bytes) -> str:
         """The configured speech-to-text. When it cannot transcribe (no key,
@@ -1099,6 +1129,7 @@ class Session:
                 # its capture time is known (_settle, ring.shows_after).
                 self.ring.notify()
             case "input.audio.end":
+                self.stop_heard()
                 if self.audio_overflow:
                     self.audio_overflow = False
                     self.drop_audio()

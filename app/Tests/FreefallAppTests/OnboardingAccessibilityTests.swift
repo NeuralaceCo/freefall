@@ -37,9 +37,8 @@ import Testing
 // real view body runs. Each screen is rendered once and the record checked.
 
 @MainActor
-func onboardingState() -> AppState {
+func onboardingState(suite: String = "ai.freefall.app.onboarding-tests") -> AppState {
     KeychainStore.service = "ai.freefall.onboarding-tests"  // never the real keys
-    let suite = "ai.freefall.app.onboarding-tests"
     let store = UserDefaults(suiteName: suite)!  // never the real settings
     store.removePersistentDomain(forName: suite)
     let s = AppState(store: store)

@@ -21,7 +21,8 @@ import Testing
 
 @MainActor
 @Test func onboardingVLLMWaitsForSaveAndDisclosesTheServer() async throws {
-    let state = onboardingState()
+    // Its own store: it waits between steps, and another test's onboardingState() clears the shared one.
+    let state = onboardingState(suite: "ai.freefall.app.onboarding-vllm-tests")
     state.agentAccounts = [.codex: .signedOut, .claude: .missing, .antigravity: .missing]
     var changes = 0
     state.applyBrainSettings = { changes += 1 }

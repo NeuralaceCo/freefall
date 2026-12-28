@@ -232,6 +232,19 @@ public final class BuddyModel: ObservableObject {
         }
     }
 
+    /// The words so far while the talk keys are held, in place of "Listening".
+    /// Late ones, after the release, show nothing.
+    public func heard(_ text: String) {
+        if state == .listening { set(state: .listening, text: Self.tail(text)) }
+    }
+
+    /// The end of a long text, cut at a word: the pill is one line.
+    static func tail(_ text: String, limit: Int = 48) -> String {
+        guard text.count > limit else { return text }
+        let end = text.suffix(limit - 1)
+        return "…" + (end.firstIndex(of: " ").map { end[end.index(after: $0)...] } ?? end)
+    }
+
     /// A few plain words on the pill: 40 characters at most, never cut mid-word.
     public func showError(_ text: String) { set(state: .error, text: CompanionNotice.fit(text)) }
 

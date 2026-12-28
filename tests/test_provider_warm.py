@@ -241,6 +241,7 @@ def test_the_first_audio_of_a_request_starts_the_warm_up_once():
         s.warming, s.connecting = None, None
         s.audio, s.audio_overflow, s.live = bytearray(), False, None
         s.feed_early = lambda payload: None
+        s.feed_heard = lambda: None
         codex, rounds = [], []
 
         async def warm_provider():

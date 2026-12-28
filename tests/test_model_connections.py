@@ -357,6 +357,7 @@ def test_first_audio_of_a_request_warms_once():
     s.warm_connections = lambda: calls.append(1)
     s.audio, s.audio_overflow, s.live = bytearray(), False, None
     s.feed_early = lambda payload: None
+    s.feed_heard = lambda: None
 
     def pcm(n):
         return HEADER.pack(2, 0.0, 0) + b"\x00\x01" * n
