@@ -73,6 +73,12 @@ SETTLE_EXTRA_S = 1.0
 # A judge's probability at or above this means wait; below UNSURE means no.
 WAIT_THRESHOLD = 0.7
 UNSURE = 0.3
+# A change over this share of the frame is a window opening or closing, a page
+# or macOS sliding between spaces: its first frame is often mid-animation.
+MOVING_SHARE = 0.05
+# Such a change is held for two frame intervals: at 0.3 s the next frame was
+# often still on its way from the client, and the step used the moving one.
+MOVING_QUIET_S = 0.5
 # A change this thin (px) is a caret or a focus ring, not the screen moving.
 CARET_PX = 4
 # A changed area this small and square, changing again at the same place, is
@@ -213,6 +219,16 @@ def changing_until(view: View, quiet_s: float) -> float | None:
         return None
     still_at = changes[-1].t + quiet_s
     return still_at if still_at > view.now else None
+
+
+def moving_until(view: View, quiet_s: float) -> float | None:
+    """When a large change (MOVING_SHARE) will have stopped, or None when none
+    is under way. Small ones (a caret, streaming text) never hold a step."""
+    for f in reversed(real_changes(view)):
+        r = _rect(f)
+        if r and r[2] * r[3] >= MOVING_SHARE * f.width * f.height:
+            return f.t + quiet_s if f.t + quiet_s > view.now else None
+    return None
 
 
 def _small_square(f: Frame) -> list | None:
@@ -521,6 +537,7 @@ class ActOrWait:
         trust_first: the frame that shows the reaction is judged at once,
         without waiting `quiet_s` for the next one; when the judge sees
         nothing in progress, the step acts on it (as fast as the old settle).
+        Not while a large part of the screen is moving (`moving_until`).
         Once anything said wait, the screen must also be still.
 
         min_changes: how many real changes after `since` must have come
@@ -560,6 +577,11 @@ class ActOrWait:
                     if not out.waits or out.waits[-1] != "reaction":
                         out.waits.append("reaction")
                     await self._next_frame_or(deadline, deadline)
+                    continue
+                if first and (moving := moving_until(view, MOVING_QUIET_S)) is not None:
+                    if not out.waits or out.waits[-1] != "moving":
+                        out.waits.append("moving")
+                    await self._next_frame_or(moving, deadline)
                     continue
                 if not first and (still_at := plan.still(view)) is not None:
                     if not out.waits or out.waits[-1] != "changing":

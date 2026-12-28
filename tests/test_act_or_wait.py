@@ -254,6 +254,18 @@ def test_no_reaction_is_reported_as_before(bench):
     assert judge.looks == 0
 
 
+def test_a_window_closing_or_a_space_sliding_is_waited_out(bench):
+    """The first changed frame still shows the old window, half way: a model
+    planning on it clicks where the window no longer is."""
+    slide = [0, 0, 900, 700]
+    frames = [fr(-0.5), fr(0.25, slide), fr(0.5, slide), fr(0.75, slide)]
+    # Text that keeps streaming in the app behind it holds nothing.
+    frames += [fr(0.75 + 0.1 * i, [400, 300, 120, 40]) for i in range(1, 30)]
+    t, out = run_virtual(bench, frames, LocalJudge(), react_s=1.5, cap_s=2.5, need_reaction=True, trust_first=True)
+    assert out.reason == "settled" and out.waits == ["moving"]
+    assert t == pytest.approx(0.75 + settle.MOVING_QUIET_S, abs=0.06)
+
+
 def test_trust_first_acts_on_the_reaction_when_nothing_is_in_progress(bench):
     frames = [fr(-0.5), fr(0.25, [400, 300, 120, 40])]
     t, out = run_virtual(bench, frames, LocalJudge(), react_s=1.5, cap_s=4.0, need_reaction=True, trust_first=True)
