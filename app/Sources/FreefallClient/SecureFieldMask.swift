@@ -692,8 +692,32 @@ public final class SecureFieldMask: @unchecked Sendable {
             case .screen(let front): if let front { enableManualAccessibility(pid: front) }
             case .app(let pid): enableManualAccessibility(pid: pid)
             }
-            return focusedField(scope, liveAX)
+            return focusedField(scope, liveAX, pid: { el in
+                var pid: pid_t = 0
+                return AXUIElementGetPid(el, &pid) == .success ? pid : nil
+            })
         }
+    }
+
+    /// `focusedField`, on the main thread when the focus is in Freefall itself.
+    /// Reading our own SwiftUI field from a worker holds the Accessibility lock
+    /// while it waits for SwiftUI's; a button that closes the session holds
+    /// SwiftUI's while it waits for Accessibility's: a deadlock (Save in
+    /// Settings > Models froze the app). The caller stops waiting after
+    /// `focusWait` as before, so a busy main thread only holds the frame.
+    static func focusedField<E>(_ scope: Scope, _ ax: AXOps<E>, pid: (E) -> pid_t?) -> FocusedField {
+        let own = getpid()
+        var ax = ax
+        let ours: Bool
+        switch scope {
+        case .app(let p): ours = p == own
+        case .screen(let front):
+            let app = ax.focusedApp()
+            ax.focusedApp = { app }  // read once
+            if case .value(let a) = app { ours = pid(a) == own } else { ours = front == own }
+        }
+        guard ours, !Thread.isMainThread else { return focusedField(scope, ax) }
+        return DispatchQueue.main.sync { focusedField(scope, ax) }
     }
 
     /// The element at the start of a web area's selection (the caret):

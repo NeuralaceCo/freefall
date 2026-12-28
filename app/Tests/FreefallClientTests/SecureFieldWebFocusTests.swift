@@ -64,6 +64,33 @@ import FreefallCore
 
     static let box = CGRect(x: 5, y: 6, width: 70, height: 20)
 
+    // MARK: Freefall's own fields
+
+    /// Read on main: from a worker, a button closing the session deadlocked with it.
+    @Test func ourOwnFocusIsReadOnMainAndOtherAppsOffIt() async {
+        func readOnMain(_ scope: SecureFieldMask.Scope, app: Read<Int>, pid: pid_t) async -> [Bool] {
+            await withCheckedContinuation { done in
+                DispatchQueue(label: "probe").async {
+                    let t = Tree()
+                    t.focusedApp = app
+                    t.topOwner = pid
+                    t.field(2, secure: true)
+                    var ax = t.ops
+                    nonisolated(unsafe) var main: [Bool] = []
+                    ax.focused = { _ in main.append(Thread.isMainThread); return .value(2) }
+                    #expect(SecureFieldMask.focusedField(scope, ax, pid: { _ in pid }) == .secure(Self.box))
+                    #expect(t.log.filter { $0 == "focusedApp" }.count <= 1)
+                    done.resume(returning: main)
+                }
+            }
+        }
+        let own = getpid()
+        #expect(await readOnMain(.screen(front: 42), app: .value(1), pid: own) == [true])
+        #expect(await readOnMain(.screen(front: own), app: .failed(.cannotComplete), pid: own) == [true])
+        #expect(await readOnMain(.app(own), app: .value(1), pid: own) == [true])
+        #expect(await readOnMain(.screen(front: 42), app: .value(1), pid: 42) == [false])
+    }
+
     // MARK: Whole-screen focus
 
     @Test func wholeScreenAsksTheFocusedAppWithTheTimeoutSetFirst() {
