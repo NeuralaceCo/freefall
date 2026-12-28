@@ -11,6 +11,7 @@ from ..config import _is_loopback
 from ..redact import redact_provider_text
 from ._http import sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
+from .computer_use_calls import ComputerUseCalls
 
 OLLAMA_PORT = 11434
 # Thinking off on Ollama. /v1/chat/completions reads `reasoning_effort`
@@ -75,6 +76,12 @@ class OpenAICompatibleProvider:
         self.base_url = base_url
         self.timing = StreamTiming()
         self.coordinate_space = model_space(model)
+        # A model that answers in `computer_use` calls ignores the prompt's list
+        # of confirmed commands: it follows the task from its own earlier replies
+        # and screenshots, and repeats its first step without them. Empty for
+        # every other model. One provider serves one task.
+        self._calls = ComputerUseCalls()
+        self._history: list[dict] = []
 
     def headers(self) -> dict[str, str]:
         h = {"content-type": "application/json"}
@@ -101,10 +108,29 @@ class OpenAICompatibleProvider:
         if not self.base_url:
             raise ProviderError(f"no base URL for {self.vendor}")
         self.timing = StreamTiming()
+        payload = self.payload(messages, images, max_tokens)
+        asked = payload["messages"][-1]
+        if self._history and _turn_line(self._history[-2]) == _turn_line(asked):
+            del self._history[-2:]  # the same turn planned again: that reply never ran
+        payload["messages"][-1:-1] = self._history
+        calls = self._calls
+        calls.begin((images[-1].width, images[-1].height) if images else None, self.coordinate_space)
+        try:
+            async for text in self._text(payload):
+                if text := calls.feed(text):
+                    yield text
+            if text := calls.finish():
+                yield text
+        finally:
+            if calls.calls:
+                self._history += [asked, {"role": "assistant", "content": "\n".join(calls.calls)}]
+        self.timing.mark_done()
+
+    async def _text(self, payload: dict) -> AsyncIterator[str]:
         async for ev in sse_json(
             f"{self.base_url}/chat/completions",
             headers=self.headers(),
-            payload=self.payload(messages, images, max_tokens),
+            payload=payload,
             timing=self.timing,
             base_url=self.base_url,
             model_spec=self.name,
@@ -127,7 +153,13 @@ class OpenAICompatibleProvider:
                 cost = usage.get("cost")
                 if isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost >= 0:
                     self.timing.cost_usd = float(cost)
-        self.timing.mark_done()
+
+
+def _turn_line(message: dict) -> str:
+    """The last line of a planner message: "Turn 3 of 10. ..." (brain/prompt.py)."""
+    content = message["content"]
+    text = content if isinstance(content, str) else content[-1].get("text", "")
+    return text.rsplit("\n", 1)[-1]
 
 
 def is_ollama(vendor: str, base_url: str) -> bool:
@@ -145,7 +177,7 @@ def create(model: str, config, vendor: str = "openai-compatible") -> OpenAICompa
     key_vendor = vendor if vendor in config.key_envs else "openai-compatible"
     base_url = config.base_url(vendor)
     think_off = is_ollama(vendor, base_url) and not config.ollama_think(model)
-    return OpenAICompatibleProvider(
+    provider = OpenAICompatibleProvider(
         model,
         config.api_key(key_vendor),
         base_url,
@@ -153,3 +185,6 @@ def create(model: str, config, vendor: str = "openai-compatible") -> OpenAICompa
         think_off=think_off,
         reasoning_effort=config.reasoning_effort,
     )
+    if config.coordinate_space != "auto":
+        provider.coordinate_space = config.coordinate_space  # what the brain's parser will read
+    return provider

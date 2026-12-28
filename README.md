@@ -321,6 +321,8 @@ When nothing answers at the brain URL (`ws://127.0.0.1:8765/v1/session` by defau
 2. Enter the optional server key. **Test & Fetch Models** requests the model list without sending a prompt or screenshot. Select a vision model or type its served ID directly. The model list alone cannot confirm image support.
 3. Click **Save**. The app stores the key in the login Keychain for that endpoint, applies the selected model even if a config file names another, and asks for consent before sharing with a new remote endpoint. Voice and safety checks use their own settings.
 
+Models that answer in Qwen-style `computer_use` tool calls (`<function=computer_use>` in the reply text) work too: Freefall turns each call into its own command and sends the model its earlier replies and screenshots. They act rather than explain, so use Background or Drive, not Guide.
+
 To run the brain yourself (another port, a remote machine, your own keys from the environment), start it first and the app uses it as is, or turn off "Start the brain automatically" in Settings. Keys saved in the app are not sent to a brain you started; export them before `freefall serve`:
 
 ```bash
