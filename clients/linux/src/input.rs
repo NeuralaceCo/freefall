@@ -39,6 +39,23 @@ pub enum Op {
     },
 }
 
+/// The desktop drops a key its keyboard layout lacks and still says yes, so
+/// such text is refused before anything is typed.
+/// shortcut: "ñ" is refused on a Spanish keyboard too; read the layout when
+/// `type #N` (any character, through accessibility) is not enough.
+pub fn on_any_keyboard(events: &[PlannedEvent]) -> Result<(), String> {
+    let missing = events.iter().find_map(|e| match e {
+        PlannedEvent::Unicode { text } => text.chars().find(|c| !c.is_ascii()),
+        _ => None,
+    });
+    match missing {
+        Some(c) => Err(format!(
+            "not_on_keyboard: nothing was typed, {c:?} may not be on this keyboard; use type #N on the field's row, or plain letters"
+        )),
+        None => Ok(()),
+    }
+}
+
 pub fn ops(events: &[PlannedEvent]) -> Result<Vec<Op>, String> {
     let mut out = Vec::new();
     for e in events {
@@ -160,6 +177,13 @@ impl Input for ElementsOnly {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_a_keyboard_may_lack_is_refused_before_it_is_typed() {
+        let text = |t: &str| [PlannedEvent::Unicode { text: t.into() }];
+        assert!(on_any_keyboard(&text("plain (text)!\n")).is_ok());
+        assert!(on_any_keyboard(&text("caf\u{e9}")).unwrap_err().contains("type #N"));
+    }
 
     #[test]
     fn scroll_commands_keep_the_page_direction() {

@@ -534,3 +534,9 @@ def test_a_routine_step_refused_as_not_found_keeps_the_link_block_after_the_hand
     assert calls == 1, "the hand-off ran the planner"
     assert done["state"] == "stopped", done
     assert lines == ['type #1 "Jev"'], "the link never went out"
+
+
+def test_linux_refusals_before_any_input_get_a_hint_in_drive():
+    for code in ("open_unavailable", "not_on_keyboard: nothing was typed"):
+        assert recoverable(code, "drive")
+    assert recoverable("secure_field", "drive") is None

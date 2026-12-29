@@ -25,6 +25,7 @@ use crate::monitor;
 use crate::pixels::{self, Canvas};
 use crate::portal::{self, DESTINATION, OBJECT, Stream};
 use crate::restore;
+use crate::shell::Posted;
 
 fn e<E: std::fmt::Display>(err: E) -> String {
     format!("portal: {err}")
@@ -254,6 +255,10 @@ impl Portal {
         let mut o = Options::new();
         o.insert("handle_token", Value::from(token.as_str()));
         let results = self.request(if remote { RD } else { SC }, "Start", &token, &(&handle, "", o))?;
+        let devices = results.get("devices").and_then(|v| u32::try_from(v).ok());
+        if remote && !portal::control_allowed(devices) {
+            return Err(portal::CONTROL_NOT_ALLOWED.into());
+        }
         let streams = results.get("streams").map(|v| parse_streams(v)).unwrap_or_default();
         let stream = streams.into_iter().next().ok_or("the portal started no stream")?;
         if private {
@@ -569,33 +574,40 @@ pub struct RemoteInput {
     /// relative to it.
     private: bool,
     held: Held,
+    posted: Posted,
 }
 
 impl RemoteInput {
-    pub fn new(session: Rc<PortalSession>, private: bool) -> Self {
+    pub fn new(session: Rc<PortalSession>, private: bool, posted: Posted) -> Self {
         RemoteInput {
             session,
             private,
             held: Held::default(),
+            posted,
         }
     }
 
     fn release_with(&mut self, events_for: fn(&Held) -> Vec<PlannedEvent>) -> Result<Vec<String>, String> {
-        let (session, private) = (&self.session, self.private);
-        input::release_with(&mut self.held, events_for, |event| send_event(session, private, event))
+        let (session, private, posted) = (&self.session, self.private, &self.posted);
+        input::release_with(&mut self.held, events_for, |event| {
+            send_event(session, private, posted, event)
+        })
     }
 }
 
 /// Post one planned event through the RemoteDesktop portal.
-fn send_event(s: &PortalSession, private: bool, event: &PlannedEvent) -> Result<(), String> {
+fn send_event(s: &PortalSession, private: bool, posted: &Posted, event: &PlannedEvent) -> Result<(), String> {
     let handle = ObjectPath::from(&s.handle);
     let origin = s.stream.origin(private);
     for op in input::ops(std::slice::from_ref(event))? {
         match op {
-            Op::Motion { x, y } => s.notify(
-                "NotifyPointerMotionAbsolute",
-                &(&handle, Options::new(), s.stream.node, x - origin[0], y - origin[1]),
-            )?,
+            Op::Motion { x, y } => {
+                posted.add(x, y);
+                s.notify(
+                    "NotifyPointerMotionAbsolute",
+                    &(&handle, Options::new(), s.stream.node, x - origin[0], y - origin[1]),
+                )?
+            }
             Op::Button { button, press } => s.notify(
                 "NotifyPointerButton",
                 &(&handle, Options::new(), keysyms::evdev_button(button), press as u32),
@@ -633,8 +645,11 @@ impl Input for RemoteInput {
         if mode != Mode::Drive {
             return input::ElementsOnly.post(events, mode, target);
         }
-        let (session, private) = (&self.session, self.private);
-        input::drive_post(&mut self.held, events, |event| send_event(session, private, event))
+        input::on_any_keyboard(events)?;
+        let (session, private, posted) = (&self.session, self.private, &self.posted);
+        input::drive_post(&mut self.held, events, |event| {
+            send_event(session, private, posted, event)
+        })
     }
 
     fn held(&self) -> Vec<String> {
@@ -680,7 +695,9 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<String, Str
     o.insert("handle_token", Value::from(token.as_str()));
     let mut props: HashMap<&str, Value> = HashMap::new();
     props.insert("description", Value::from("Stop Freefall (everything it is doing)"));
-    props.insert("preferred_trigger", Value::from(monitor::STOP_SHORTCUT_TRIGGER));
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
+    let trigger = monitor::stop_trigger(desktop.as_deref());
+    props.insert("preferred_trigger", Value::from(trigger));
     let shortcuts = vec![(monitor::STOP_SHORTCUT_ID, props)];
     let results = p
         .request(

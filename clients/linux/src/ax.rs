@@ -7,6 +7,7 @@ use freefall_client_core::privacy::{AxNode, ProcessProbe, SECURE_ROLE, TargetBin
 use freefall_client_core::protocol::AxElement;
 
 use crate::atspi::{self, Listed, PRESS_ACTIONS, Source};
+use crate::shell::{self, Reply};
 
 pub struct AtspiAx<S: Source> {
     pub src: S,
@@ -14,7 +15,16 @@ pub struct AtspiAx<S: Source> {
     /// Objects behind the last tree read (the session re-reads right before acting).
     listed: Vec<Listed>,
     last_target: Option<TargetBinding>,
+    /// Wayland, whole screen: asks the desktop where its windows are. None:
+    /// the apps know (X11), or the frame is one window (Private mode).
+    places: Option<Places>,
+    launcher: Option<Launcher>,
 }
+
+/// The GNOME add-on's answer; None when it is not running.
+pub type Places = Box<dyn FnMut() -> Option<Reply>>;
+/// Opens an app by name (`shell::open`).
+pub type Launcher = Box<dyn FnMut(&str) -> Option<String>>;
 
 impl<S: Source> AtspiAx<S> {
     pub fn new(src: S, probe: Box<dyn ProcessProbe>) -> Self {
@@ -23,13 +33,53 @@ impl<S: Source> AtspiAx<S> {
             probe,
             listed: Vec::new(),
             last_target: None,
+            places: None,
+            launcher: None,
         }
+    }
+
+    pub fn with_places(mut self, places: Places) -> Self {
+        self.places = Some(places);
+        self
+    }
+
+    pub fn with_launcher(mut self, launcher: Launcher) -> Self {
+        self.launcher = Some(launcher);
+        self
+    }
+
+    fn shell(&mut self) -> Option<Reply> {
+        self.places.as_mut().and_then(|ask| ask())
     }
 }
 
 impl<S: Source> Accessibility for AtspiAx<S> {
+    fn open_app(&mut self, name: &str) -> Option<String> {
+        self.launcher.as_mut().and_then(|open| open(name))
+    }
+
+    fn front(&mut self) -> Option<(TargetBinding, String)> {
+        let pid = match self.shell() {
+            Some(reply) => Some(shell::front_pid(&reply)?),
+            None => None,
+        };
+        atspi::front_app(&mut self.src, self.probe.as_ref(), pid)
+    }
+
     fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
-        let (roots, listed) = atspi::read_tree(&mut self.src, target, self.probe.as_ref(), region, frame)?;
+        // GNOME Shell's own rows (reply.0 is its pid) are in screen points.
+        let shell = match &self.places {
+            Some(_) => self.shell().or(Some((0, Vec::new()))).filter(|r| r.0 != target.pid),
+            None => None,
+        };
+        let (roots, listed) = atspi::read_tree(
+            &mut self.src,
+            target,
+            self.probe.as_ref(),
+            region,
+            frame,
+            shell.as_ref(),
+        )?;
         self.listed = listed;
         self.last_target = Some(target);
         Ok(roots)
@@ -72,6 +122,37 @@ mod tests {
     use crate::atspi::tests::{Alive, FakeBus, obj};
     use freefall_client_core::privacy::element_table;
     use std::collections::HashMap;
+
+    #[test]
+    fn on_wayland_the_desktop_says_which_app_is_in_front_and_where_it_is() {
+        let probe = || Box::new(Alive(HashMap::from([(10, 7), (20, 9)])));
+        let target = TargetBinding { pid: 10, start_time: 7 };
+        let (region, frame) = ([0.0, 0.0, 800.0, 600.0], [800, 600]);
+        // The fixture says its window is at 100,100; the desktop has it at 130,150.
+        let at = |shell: u32| {
+            (
+                shell,
+                vec![(10, "Freefall Fixture".into(), (130, 150, 400, 300), (0, 0, 0, 0), true)],
+            )
+        };
+        let mut ax = AtspiAx::new(FakeBus::fixture(), probe()).with_places(Box::new(move || Some(at(0))));
+        assert_eq!(ax.front().unwrap().0, target);
+        let roots = ax.tree(target, region, frame).unwrap();
+        let (table, _) = element_table(&roots, target, frame);
+        let go = table.iter().find(|e| e.title.as_deref() == Some("Go")).unwrap();
+        assert_eq!([go.x, go.y], [140, 220]);
+        // The keyboard goes to another process (GNOME Shell's overview).
+        let mut ax = AtspiAx::new(FakeBus::fixture(), probe()).with_places(Box::new(move || Some(at(20))));
+        assert_eq!(ax.front().unwrap().0.pid, 20);
+        // Without the add-on nothing is listed at a wrong place, and a
+        // focused password field is still found.
+        let mut bus = FakeBus::fixture();
+        bus.nodes.get_mut(&obj(":1.5", "/pw")).unwrap().0.states[0] |= 1 << atspi::state::FOCUSED;
+        let mut ax = AtspiAx::new(bus, probe()).with_places(Box::new(|| None));
+        let roots = ax.tree(target, region, frame).unwrap();
+        assert!(element_table(&roots, target, frame).0.is_empty());
+        assert!(freefall_client_core::privacy::types_into_secure(&roots, target, None));
+    }
 
     #[test]
     fn acts_on_the_listed_object_and_refuses_stale_ones() {

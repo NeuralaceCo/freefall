@@ -5,6 +5,15 @@ What was changed in Freefall for running it on our own vLLM model, why, and how 
 
 ## 2026-12-29
 
+### Full control on Linux
+- **What:** `freefall-linux --mode drive` moves the mouse and types in any app, on X11 and on GNOME with Wayland. It asks for a typed yes on every run. Questions during a task are desktop notifications.
+- **GNOME add-on:** `freefall-linux setup-gnome` installs it; log out and in once. It says which app is in front, where its windows are and where the mouse is, and opens apps by name. Wayland gives an app no other way to learn these.
+- **Stopping:** move the mouse, Ctrl+Super+Escape, or `freefall stop`. Super+Escape, the old stop shortcut, never worked on GNOME because GNOME uses it itself.
+- **Faster and fuller element list:** elements are read eight at a time (0.4 s down to 0.12 s for a calculator). GTK 4's own role names and labels are understood, so text areas and menu items are listed with their names.
+- **The brain waits up to 0.8 s for a Linux element list** instead of 0.3 s, so the model does not decide on an old one.
+- **Text a keyboard may lack (é, 日本) is refused with a hint**, where GNOME dropped it and still said ok.
+- **Undo:** in `runner.rs`, make `parse_args_with` refuse drive again. To remove the add-on, delete `~/.local/share/gnome-shell/extensions/freefall-windows@freefall` and `~/.local/share/applications/ai.freefall.app.desktop`. The wait is `wait_s` in `server/session.py`; the hints are in `DRIVE_HINTS` in `server/dispatch.py`.
+
 ### Saving a key no longer freezes Freefall (`fe5ac4e`)
 - **What:** Freefall reads the focus in its own windows on the main thread.
 - **Why:** a background check was reading the password field in Settings while Save closed the session. Each waited for a lock the other held, and the app froze for good. The bug was there before this branch.

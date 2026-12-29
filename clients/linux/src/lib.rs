@@ -43,12 +43,15 @@ pub mod pixels;
 pub mod portal;
 pub mod proc;
 pub mod restore;
+pub mod shell;
 pub mod stopfile;
 pub mod target;
 pub mod windows;
 
 #[cfg(target_os = "linux")]
 pub mod atspi_dbus;
+#[cfg(target_os = "linux")]
+pub mod confirm;
 #[cfg(target_os = "linux")]
 pub mod gpu;
 #[cfg(target_os = "linux")]
@@ -59,7 +62,7 @@ pub mod pw;
 pub mod x11;
 
 use freefall_client_core::backend::Backends;
-use freefall_client_core::consent::Gate;
+use freefall_client_core::consent::{self, Gate};
 use freefall_client_core::fakes;
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
@@ -163,6 +166,10 @@ pub fn with_cause(why: String, cause: Option<String>) -> String {
 pub const MAX_WIDTH_USAGE: &str = "       [--max-width N]  scale screenshots down to at most N px wide (default 1920; \
      1280 helps a slow model on this computer, public #1225)";
 
+/// Drive, after the shared flags in `--help`.
+pub const DRIVE_USAGE: &str = "       [--mode drive]   full control: move the mouse and type in any app; asks first, \
+     and the brain needs FREEFALL_DRIVE_ALLOWED=1 (300 seconds unless --seconds says otherwise)";
+
 /// `freefall-linux stop`, after the flags in `--help`.
 pub const STOP_USAGE: &str = "freefall-linux stop     stop the running client on any desktop (or kill -USR1 <pid>)";
 
@@ -199,6 +206,10 @@ pub fn take_max_width(args: Vec<String>) -> Result<(Vec<String>, Option<u32>), S
 
 /// Run against the brain with the real Linux backends.
 pub fn run_real(a: &Args, mut output: impl FnMut(String)) -> Result<(), String> {
+    let drive_consent = a.mode == Mode::Drive;
+    if drive_consent {
+        consent::full_control_terminal(a.yes, &mut output)?;
+    }
     let real = real_backends(a.mode, a.private.as_deref())?;
     // Plainly, before anything acts: what stops this run, and what is missing.
     for line in real.stops.lines() {
@@ -212,6 +223,11 @@ pub fn run_real(a: &Args, mut output: impl FnMut(String)) -> Result<(), String> 
         // What is shared, printed once the user said yes.
         consent: Some(Gate::terminal(a.yes).sharing(disclosure(a, &real.stops))),
         owner_token: None,
+        drive_consent,
+        #[cfg(target_os = "linux")]
+        confirm: drive_consent.then(|| Box::new(confirm::ask) as _),
+        #[cfg(not(target_os = "linux"))]
+        confirm: None,
     };
     runner::run_with_output(CLIENT_NAME, a, real.backends, hooks, output)
 }
@@ -229,6 +245,18 @@ pub fn main() -> i32 {
     if args.first().map(String::as_str) == Some("stop") {
         return stop_command(&args[1..], stopfile::default_path(), &mut |line| println!("{line}"));
     }
+    if args == ["setup-gnome"] {
+        return match shell::setup() {
+            Ok(line) => {
+                println!("{line}");
+                0
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                1
+            }
+        };
+    }
     let (args, max_width) = match take_max_width(args) {
         Ok(split) => split,
         Err(e) => {
@@ -239,15 +267,16 @@ pub fn main() -> i32 {
     if let Some(width) = max_width {
         pixels::set_frame_width(width);
     }
-    let a = match runner::parse_args(&args) {
+    let a = match runner::parse_args_with(&args, true) {
         Ok(a) => a,
         Err(e) if e == runner::USAGE => {
-            println!("{e}\n{MAX_WIDTH_USAGE}\n{STOP_USAGE}");
+            println!("{e}\n{DRIVE_USAGE}\n{MAX_WIDTH_USAGE}\n{STOP_USAGE}");
             return 0;
         }
         Err(e) => {
             eprintln!("{e}");
             if e.starts_with("usage:") || e.contains("\nusage:") {
+                eprintln!("{DRIVE_USAGE}");
                 eprintln!("{MAX_WIDTH_USAGE}");
                 eprintln!("{STOP_USAGE}");
             }
@@ -345,14 +374,18 @@ mod linux {
         let (keys_monitor, tx) = ChannelMonitor::new();
         let mut stops = StopMethods::default();
         let mut monitors = Vec::new();
-        // AT-SPI only in Private mode: full screen reads no app's tree, so it
-        // neither connects to the accessibility bus nor turns it on.
-        let mut atspi = match private {
-            Some(_) => Some(
-                atspi_dbus::DbusSource::connect()
-                    .map_err(|err| format!("Private mode needs the AT-SPI bus (at-spi2-core): {err}"))?,
-            ),
-            None => None,
+        // AT-SPI only in Private mode and in Drive (the front app's elements,
+        // and whether a password field has focus): any other full-screen run
+        // reads no app's tree, so it neither connects to the accessibility
+        // bus nor turns it on.
+        let mut atspi = if private.is_some() || mode == Mode::Drive {
+            Some(
+                atspi_dbus::DbusSource::connect(matches!(server, DisplayServer::Wayland)).map_err(|err| {
+                    format!("Private mode and full control need the AT-SPI bus (at-spi2-core): {err}")
+                })?,
+            )
+        } else {
+            None
         };
         match server {
             DisplayServer::None => Err("no graphical session (DISPLAY or WAYLAND_DISPLAY is not set)".into()),
@@ -411,14 +444,42 @@ mod linux {
                 )?;
                 let session = std::rc::Rc::new(session);
                 let capture = portal_dbus::PortalCapture::new(session.clone(), frames, target)?;
+                let posted = shell::Posted::default();
                 let input: Box<dyn Input> = if mode == Mode::Drive {
-                    Box::new(portal_dbus::RemoteInput::new(session, target.is_some()))
+                    Box::new(portal_dbus::RemoteInput::new(session, target.is_some(), posted.clone()))
                 } else {
                     Box::new(input::ElementsOnly)
+                };
+                let ax = match atspi {
+                    // Whole-screen Drive: the desktop has to say where windows are.
+                    Some(src) if target.is_none() => {
+                        let bus = zbus::blocking::Connection::session().map_err(|e| format!("session bus: {e}"))?;
+                        if shell::read(&bus).is_none() {
+                            println!("note: {}", shell::MISSING);
+                        }
+                        let (mouse_monitor, mouse_tx) = ChannelMonitor::new();
+                        match shell::start_mouse_monitor(posted, mouse_tx) {
+                            Ok(()) => {
+                                stops.mouse = true;
+                                monitors.push(mouse_monitor);
+                            }
+                            Err(err) => stops.missing.push(format!("moving the mouse: {err}")),
+                        }
+                        let launch = bus.clone();
+                        Box::new(
+                            ax::AtspiAx::new(src, Box::new(ProcProbe))
+                                .with_places(Box::new(move || shell::read(&bus)))
+                                .with_launcher(Box::new(move |name| shell::open(&launch, name))),
+                        )
+                    }
+                    atspi => ax_backend(atspi),
                 };
                 // The stop shortcut where the compositor binds one; the stop
                 // file and SIGUSR1 everywhere (GNOME without an app id or
                 // before 48, Hyprland). With neither, acting modes are refused.
+                println!(
+                    "if your desktop asks to add the shortcut \"Stop Freefall\", press Add: it stops everything Freefall does."
+                );
                 match portal_dbus::start_shortcut_monitor(tx) {
                     Ok(keys) => {
                         stops.shortcut = Some(keys);
@@ -431,7 +492,7 @@ mod linux {
                 Ok(Real {
                     backends: Backends {
                         capture: Box::new(capture),
-                        ax: ax_backend(atspi),
+                        ax,
                         input,
                         probe: Box::new(ProcProbe),
                     },

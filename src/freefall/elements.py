@@ -269,6 +269,7 @@ class ElementStore:
         self._changed = asyncio.Event()  # frame updates, including unchanged tables
         self._replaced = asyncio.Event()  # Live lookups wait for new contents only
         self.received = 0
+        self.wait_s = 0.3  # how long a turn waits for the newest frame's table
 
     def put(self, table: ElementTable) -> None:
         self.latest = table
@@ -307,11 +308,11 @@ class ElementStore:
             await self._replaced.wait()
         return self.latest
 
-    async def wait_for(self, seq: int, width: int, height: int, timeout: float = 0.3) -> ElementTable | None:
+    async def wait_for(self, seq: int, width: int, height: int, timeout: float | None = None) -> ElementTable | None:
         """The newest table for this frame size, waiting (bounded) for one
         read at or after frame `seq` when the newest is older."""
         loop = asyncio.get_running_loop()
-        end = loop.time() + timeout
+        end = loop.time() + (self.wait_s if timeout is None else timeout)
         while True:
             t = self.latest
             if t is not None and t.frame_seq >= seq:

@@ -700,6 +700,10 @@ class Session:
         if platform is not None and platform not in PLATFORMS:
             raise ValueError("invalid platform")
         self.platform = platform
+        if platform == "linux":
+            # AT-SPI answers one element at a time: a window takes 0.3 to 0.5 s,
+            # and an older table costs the model a whole turn.
+            self.elements.wait_s = 0.8
         if data.get("app_notes") is False:
             self.app_notes = False
         # The Windows Start menu checks this connection before prompting, and

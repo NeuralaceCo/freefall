@@ -756,6 +756,11 @@ DRIVE_HINTS = {
     "open_not_found": "no app or folder has that name on this computer. You get one more try: write open with "
     "the app's exact name if you know it (a spelling fix or its full name). Do not search the web, open a link or "
     "download anything instead. If it is not installed, tell the user with say and end with done.",
+    # Linux: refused before any key or click, so another way is safe.
+    "open_unavailable": "this computer cannot open an app by name. Press win, type the app's name, and click it in "
+    "the results.",
+    "not_on_keyboard": "nothing was typed: a character may not be on this keyboard. Type it into the field's row "
+    "with type #N, or use plain letters.",
 }
 
 
@@ -795,7 +800,7 @@ def not_installed(name: str, guess: str | None = None) -> str:
             f"I could not find an app called “{shown}”; did you mean “{guess}”? "
             "Freefall does not search the web or download apps for it."
         )
-    return f"No app named “{shown}” is on this Mac. Freefall does not search the web or download apps for it."
+    return f"No app named “{shown}” is on this computer. Freefall does not search the web or download apps for it."
 
 
 def recoverable(error, mode):
@@ -804,7 +809,7 @@ def recoverable(error, mode):
         return None
     code = error_code(error)
     if mode == "drive":
-        return DRIVE_HINTS.get(code) if code in DRIVE_RECOVERABLE else None
+        return DRIVE_HINTS.get(code)
     return RECOVERY_HINTS.get(code)
 
 

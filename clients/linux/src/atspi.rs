@@ -17,21 +17,26 @@ use std::collections::HashMap;
 
 use freefall_client_core::privacy::{AxNode, ProcessProbe, SECURE_ROLE, TargetBinding};
 
+use crate::shell::{self, Reply};
+
 /// AT-SPI role name (Accessible.GetRoleName) to a normalized role. The second
 /// value is true for protected text, listed by role and frame only.
 pub fn role(name: &str) -> (&'static str, bool) {
+    // GTK 4 sends its own names ("text box"), older toolkits libatspi's.
     match name {
         "password text" => ("field", true),
         "push button" | "toggle button" | "button" => ("button", false),
-        "text" | "entry" | "editbar" => ("field", false),
+        "text" | "entry" | "editbar" | "text box" | "search box" => ("field", false),
         "terminal" => ("terminal", false), // not a text field for the focus floor: Return runs a command
         "link" => ("link", false),
-        "page tab" => ("tab", false),
-        "menu item" | "check menu item" | "radio menu item" => ("menuitem", false),
-        "table cell" => ("cell", false),
-        "list item" | "table row" | "tree item" => ("row", false),
-        "check box" => ("checkbox", false),
-        "radio button" => ("radio", false),
+        "page tab" | "tab" => ("tab", false),
+        "menu item" | "check menu item" | "radio menu item" | "menu item checkbox" | "menu item radio" => {
+            ("menuitem", false)
+        }
+        "table cell" | "cell" | "grid cell" => ("cell", false),
+        "list item" | "table row" | "tree item" | "row" => ("row", false),
+        "check box" | "checkbox" | "switch" => ("checkbox", false),
+        "radio button" | "radio" => ("radio", false),
         "combo box" => ("combobox", false),
         "slider" | "spin button" => ("slider", false),
         "label" | "static" | "paragraph" | "heading" | "caption" => ("text", false),
@@ -64,6 +69,7 @@ fn is_dialog_name(role_name: &str) -> bool {
 
 /// AtspiStateType bits used here.
 pub mod state {
+    pub const ACTIVE: u32 = 1;
     pub const ENABLED: u32 = 8;
     pub const FOCUSED: u32 = 12;
     pub const SENSITIVE: u32 = 24;
@@ -263,6 +269,30 @@ pub fn target_apps(
     Ok(out)
 }
 
+/// Whole-screen Drive: the application the keyboard goes to, with its name:
+/// the one with `pid` when the desktop said which, else the one whose window
+/// is active. Only each application's windows are asked for, nothing under them.
+pub fn front_app(src: &mut dyn Source, probe: &dyn ProcessProbe, pid: Option<u32>) -> Option<(TargetBinding, String)> {
+    for app in src.apps().ok()? {
+        let found = match pid {
+            Some(_) => src.pid(&app.bus) == pid,
+            None => src.children(&app).unwrap_or_default().iter().any(|w| {
+                src.info(w)
+                    .is_ok_and(|i| has_state(&i.states, state::ACTIVE) && has_state(&i.states, state::SHOWING))
+            }),
+        };
+        if found {
+            let pid = src.pid(&app.bus)?;
+            let start_time = probe.start_time(pid)?;
+            return Some((
+                TargetBinding { pid, start_time },
+                src.app_name(&app).unwrap_or_default(),
+            ));
+        }
+    }
+    None
+}
+
 struct Walk<'a> {
     src: &'a mut dyn Source,
     target: TargetBinding,
@@ -271,6 +301,12 @@ struct Walk<'a> {
     buses: HashMap<String, bool>,
     region: [f64; 4],
     frame: [u32; 2],
+    /// Wayland, whole screen: where the windows are (`shell`). None: the
+    /// extents are in the frame's own coordinates already.
+    shell: Option<&'a Reply>,
+    /// What to add to the extents under the window being walked; None: its
+    /// place is unknown, so nothing in it is listed.
+    offset: Option<[i32; 2]>,
     nodes: usize,
     listed: Vec<Listed>,
 }
@@ -301,9 +337,15 @@ impl Walk<'_> {
             return None;
         }
         let secure = info.secure();
+        if let (1, Some(shell)) = (depth, self.shell) {
+            self.offset = info
+                .extents
+                .and_then(|e| shell::offset(shell, self.target, &info.name, e));
+        }
         let rect = info
             .extents
-            .map(|e| to_frame(e, self.region, self.frame))
+            .zip(self.offset)
+            .map(|([x, y, w, h], [dx, dy])| to_frame([x + dx, y + dy, w, h], self.region, self.frame))
             .unwrap_or([0, 0, 0, 0]);
         let role_name = if secure {
             "password text".to_string()
@@ -368,6 +410,7 @@ pub fn read_tree(
     probe: &dyn ProcessProbe,
     region: [f64; 4],
     frame: [u32; 2],
+    shell: Option<&Reply>,
 ) -> Result<(Vec<AxNode>, Vec<Listed>), String> {
     let apps = target_apps(src, target, probe)?;
     let buses = apps.iter().map(|a| (a.bus.clone(), true)).collect();
@@ -378,6 +421,8 @@ pub fn read_tree(
         buses,
         region,
         frame,
+        shell,
+        offset: Some([0, 0]),
         nodes: 0,
         listed: Vec::new(),
     };
@@ -496,6 +541,7 @@ pub mod tests {
         // in a terminal runs a command, so it gets its own role.
         assert_eq!(role("terminal"), ("terminal", false));
         assert_eq!(role("entry"), ("field", false));
+        assert_eq!(role("text box"), ("field", false), "GTK 4");
     }
 
     #[test]
@@ -812,7 +858,8 @@ pub mod tests {
         let target = TargetBinding { pid: 10, start_time: 7 };
         let probe = Alive(HashMap::from([(10, 7), (20, 9)]));
         // Frame shows global [100,100,400,300] at 800x600 (scale 2).
-        let (roots, listed) = read_tree(&mut bus, target, &probe, [100.0, 100.0, 400.0, 300.0], [800, 600]).unwrap();
+        let (roots, listed) =
+            read_tree(&mut bus, target, &probe, [100.0, 100.0, 400.0, 300.0], [800, 600], None).unwrap();
         assert!(
             bus.info_reads.iter().all(|o| o.bus != ":1.9"),
             "the other app's objects are never read, even embedded"
@@ -873,7 +920,7 @@ pub mod tests {
         // STATE_FOCUSED on the password field: typing lands there.
         let mut bus = FakeBus::fixture();
         bus.nodes.get_mut(&obj(":1.5", "/pw")).unwrap().0.states[0] |= 1 << state::FOCUSED;
-        let (roots, _) = read_tree(&mut bus, target, &probe, [100.0, 100.0, 400.0, 300.0], [800, 600]).unwrap();
+        let (roots, _) = read_tree(&mut bus, target, &probe, [100.0, 100.0, 400.0, 300.0], [800, 600], None).unwrap();
         assert!(types_into_secure(&roots, target, None));
         assert!(bus.text_reads.iter().all(|o| o.path != "/pw"), "still never read");
 
@@ -883,7 +930,7 @@ pub mod tests {
             pid: 10,
             start_time: 99,
         };
-        let (roots, listed) = read_tree(&mut bus, reused, &probe, [0.0, 0.0, 10.0, 10.0], [10, 10]).unwrap();
+        let (roots, listed) = read_tree(&mut bus, reused, &probe, [0.0, 0.0, 10.0, 10.0], [10, 10], None).unwrap();
         assert!(roots.is_empty() && listed.is_empty() && bus.info_reads.is_empty());
     }
 
@@ -925,7 +972,7 @@ pub mod tests {
             .push(obj(":1.5", "/dlg"));
         let target = TargetBinding { pid: 10, start_time: 7 };
         let probe = Alive(HashMap::from([(10, 7)]));
-        let (roots, _) = read_tree(&mut bus, target, &probe, [100.0, 100.0, 400.0, 300.0], [400, 300]).unwrap();
+        let (roots, _) = read_tree(&mut bus, target, &probe, [100.0, 100.0, 400.0, 300.0], [400, 300], None).unwrap();
         let (table, _) = element_table(&roots, target, [400, 300]);
         let dialog = |t: &str| {
             table

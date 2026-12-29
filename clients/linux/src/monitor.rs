@@ -53,7 +53,14 @@ pub fn is_xtest_device(name: &str) -> bool {
 
 /// Shortcut id bound through the GlobalShortcuts portal.
 pub const STOP_SHORTCUT_ID: &str = "freefall-stop";
-pub const STOP_SHORTCUT_TRIGGER: &str = "LOGO+Escape";
+
+/// The keys Freefall asks for. GNOME keeps Super+Escape for itself (Mutter's
+/// `restore-shortcuts`): it offers those keys in its dialog, and pressing
+/// them then does nothing. KDE keeps Ctrl+Super+Escape (it ends a window).
+pub fn stop_trigger(desktop: Option<&str>) -> &'static str {
+    let gnome = desktop.is_some_and(|d| d.split(':').any(|n| n.eq_ignore_ascii_case("gnome")));
+    if gnome { "CTRL+LOGO+Escape" } else { "LOGO+Escape" }
+}
 
 /// What the OS side sends to the session.
 #[derive(Debug, Clone, PartialEq)]
@@ -209,6 +216,8 @@ pub struct StopMethods {
     pub esc_twice: bool,
     /// Wayland: the keys the compositor bound to the stop shortcut.
     pub shortcut: Option<String>,
+    /// GNOME's Wayland: moving the mouse (`shell::start_mouse_monitor`).
+    pub mouse: bool,
     /// `freefall-linux stop`, which writes this file.
     pub stop_file: Option<std::path::PathBuf>,
     /// SIGUSR1 to this process id.
@@ -227,6 +236,9 @@ impl StopMethods {
         }
         if let Some(keys) = &self.shortcut {
             out.push(format!("press the stop shortcut ({keys})"));
+        }
+        if self.mouse {
+            out.push("move the mouse".to_string());
         }
         if let Some(path) = &self.stop_file {
             out.push(format!(
@@ -266,6 +278,13 @@ impl StopMethods {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_stop_keys_are_free_on_each_desktop() {
+        assert_eq!(stop_trigger(Some("ubuntu:GNOME")), "CTRL+LOGO+Escape");
+        assert_eq!(stop_trigger(Some("KDE")), "LOGO+Escape");
+        assert_eq!(stop_trigger(None), "LOGO+Escape");
+    }
 
     #[test]
     fn the_portal_app_id_defaults_and_can_be_overridden() {

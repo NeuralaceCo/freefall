@@ -23,7 +23,7 @@ use crate::fakes;
 use crate::owner;
 use crate::privacy::{CaptureScope, TargetBinding, WindowInfo, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, DisplayInfo, Mode};
-use crate::session::{ANOTHER_FREEFALL, Client, ClientConfig, UserMonitor};
+use crate::session::{ANOTHER_FREEFALL, Client, ClientConfig, ConfirmAsk, UserMonitor};
 use crate::transport::{Transport, WsTransport};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -43,6 +43,17 @@ pub struct Args {
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
+    parse_args_with(args, false)
+}
+
+/// How long a Drive run may take when `--seconds` is not given: a task in
+/// several apps takes many turns.
+pub const DRIVE_SECONDS: u64 = 300;
+
+/// [`parse_args`] for a client that has the Drive consent step and a tested
+/// way to act (`drive`: Linux).
+pub fn parse_args_with(args: &[String], drive: bool) -> Result<Args, String> {
+    let mut seconds = None;
     let mut a = Args {
         brain: DEFAULT_BRAIN_URL.into(),
         text: None,
@@ -67,7 +78,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
                 return Err("--private was given more than once: a run shares one app".into());
             }
             "--private" => a.private = Some(value()?),
-            "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
+            "--seconds" => seconds = Some(value()?.parse().map_err(|_| "seconds must be a number")?),
             "--fake" => a.fake = true,
             "--yes" => a.yes = true,
             "--show-password-managers" => a.show_password_managers = true,
@@ -75,16 +86,26 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
-    // TODO(drive): drive stays refused until (1) a consent flow exists and
-    // (2) the drive fixes from the #55 review have run on a real Windows
+    if let Some(n) = seconds {
+        a.seconds = n;
+    } else if a.mode == Mode::Drive {
+        a.seconds = DRIVE_SECONDS;
+    }
+    // TODO(drive): on Windows drive stays refused until (1) its client asks
+    // for consent (consent::full_control) and (2) the drive fixes from the #55 review have run on a real Windows
     // desktop: held keys left out of the modifier guard and released on Esc
     // twice, takeover, a cut-short SendInput and exit (plan::Held,
     // Input::release_all, Client's Drop); takeover firing while a batch runs
     // (Client::poll_user before every command); drive points and keys
     // refused outside the target in Private mode (keys::require_on_target).
     // All are built and tested with fakes; none has run on Windows yet.
-    if a.mode == Mode::Drive {
+    if a.mode == Mode::Drive && !drive {
         return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
+    }
+    // Drive types into whatever has focus; nothing here checks that it is
+    // still the shared app, so the two do not combine.
+    if a.mode == Mode::Drive && a.private.is_some() {
+        return Err("drive mode controls the whole screen: leave out --private, or use --mode background".into());
     }
     // Background acts only on a bound app, and only --private binds one: a full
     // screen session would answer every acting line with no_target_app (#1155).
@@ -221,6 +242,10 @@ pub struct RunHooks {
     /// the bundled brain). None: the token a launcher put in the environment
     /// for this brain URL, if any (`owner::from_env`).
     pub owner_token: Option<String>,
+    /// The user's yes to full control (`consent::full_control`).
+    pub drive_consent: bool,
+    /// Asks the user when the brain wants a line confirmed. None: denied.
+    pub confirm: Option<ConfirmAsk>,
 }
 
 impl RunHooks {
@@ -232,6 +257,8 @@ impl RunHooks {
             user_events: Box::new(Vec::new),
             consent: None,
             owner_token: None,
+            drive_consent: false,
+            confirm: None,
         }
     }
 }
@@ -269,6 +296,7 @@ pub fn run_with_output(
     cfg.owner_token = hooks.owner_token.clone().or_else(|| owner::from_env(&a.brain));
     let verified = cfg.owner_token.is_some();
     cfg.mode = a.mode;
+    cfg.drive_consent = hooks.drive_consent;
     cfg.hide_password_managers = !a.show_password_managers;
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
@@ -350,6 +378,13 @@ pub fn run_with_output(
     }
     c.send_text(text)?;
     let start = Instant::now();
+    if let Some(mut ask) = hooks.confirm.take() {
+        // An unanswered question ends with the run, not after it.
+        let budget = Duration::from_secs(a.seconds);
+        c.set_confirm_ask(Box::new(move |line, go_on| {
+            ask(line, &mut || start.elapsed() < budget && go_on())
+        }));
+    }
     let outcome = wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed());
     // Exit: let go of anything the agent still holds (the Drop does it too,
     // for error paths; this one reports what was released).
@@ -362,6 +397,9 @@ pub fn run_with_output(
     }
     if c.stopped() {
         output("stopped: Esc pressed twice".into());
+    }
+    if c.taken_over {
+        output("stopped: you used the mouse or keyboard. Run it again to go on.".into());
     }
     if !released.is_empty() {
         output(format!("released: {}", released.join(", ")));
@@ -449,6 +487,7 @@ fn wait_for_task<T: Transport>(
     let mut response: Option<Duration> = None;
     let mut regular = PERIOD;
     let mut last_frame = Duration::ZERO;
+    let mut busy_until = Duration::ZERO;
     loop {
         let now = elapsed();
         let remaining = budget.saturating_sub(now);
@@ -499,6 +538,11 @@ fn wait_for_task<T: Transport>(
                 REPAINT
             };
             response = Some(now.saturating_add(delay));
+            // Drive opens menus and windows: 4 fps for a second, or the
+            // brain decides on a half-drawn screen.
+            if c.cfg.mode == Mode::Drive {
+                busy_until = now.saturating_add(PERIOD);
+            }
         }
         if now >= due(response) {
             c.poll_user()?;
@@ -509,6 +553,9 @@ fn wait_for_task<T: Transport>(
             // A regular capture may have preceded the last action's repaint.
             response = response.filter(|at| *at > now);
             last_frame = elapsed();
+            if response.is_none() && last_frame < busy_until {
+                response = Some(last_frame.saturating_add(REPAINT));
+            }
             if now >= regular {
                 regular = last_frame.saturating_add(PERIOD);
             }
@@ -1262,6 +1309,7 @@ mod tests {
         });
         let mut cfg = ClientConfig::new("test");
         cfg.mode = mode;
+        cfg.drive_consent = mode == Mode::Drive;
         cfg.scope = CaptureScope::Private {
             display: 1,
             binding: FAKE_TARGET,
@@ -1292,6 +1340,16 @@ mod tests {
         // still gets a chance to repaint if that check fires a millisecond later.
         let burst: &[(u64, &[&str])] = &[(990, &["press x"]), (1190, &["press y"]), (1249, &["press z"])];
         assert_eq!(frame_times(Mode::Background, burst, 1800), [0, 1250, 1749]);
+    }
+
+    #[test]
+    fn drive_watches_the_screen_for_a_second_after_an_action() {
+        let click = &[(50, &["click 44 44"][..])];
+        assert_eq!(
+            frame_times(Mode::Drive, click, 1900),
+            [0, 300, 550, 800, 1050],
+            "then once a second again"
+        );
     }
 
     #[test]
@@ -1404,6 +1462,10 @@ mod tests {
         );
         assert!(parse_args(&s(&["--text", "  "])).is_err());
         assert!(parse_args(&s(&["--mode", "drive"])).is_err());
+        let drive = |more: &[&str]| parse_args_with(&s(&[&["--mode", "drive"], more].concat()), true);
+        assert_eq!(drive(&[]).unwrap().seconds, DRIVE_SECONDS);
+        assert_eq!(drive(&["--seconds", "20"]).unwrap().seconds, 20);
+        assert!(drive(&["--private", "gedit"]).unwrap_err().contains("--private"));
         assert!(
             parse_args(&s(&["--mode", "background"]))
                 .unwrap_err()

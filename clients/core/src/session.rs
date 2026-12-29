@@ -91,6 +91,11 @@ fn another_freefall(error: String) -> String {
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
+/// Asks the user about one line and returns their yes. While it waits it
+/// calls the second argument again and again, and gives up (a no) once that
+/// returns false: the user stopped the run.
+pub type ConfirmAsk = Box<dyn FnMut(&str, &mut dyn FnMut() -> bool) -> bool>;
+
 /// A key name as the planner reads it: Return or Space, under any alias.
 fn submit_key(key: &str) -> Option<&'static str> {
     match key {
@@ -134,6 +139,8 @@ fn leaves_field_then_types(line: &Line) -> bool {
     }
 }
 
+/// How long each socket read waits while the user thinks about a confirmation.
+const CONFIRM_READ: Duration = Duration::from_millis(50);
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
 /// How long after a command a focus read is sent again: the brain counts a
@@ -141,6 +148,9 @@ const KEEP_TABLES: usize = 8;
 /// have moved focus (`FOCUS_REPORT_LAG_S` in server/dispatch.py), plus room
 /// for the result to reach it.
 pub const FOCUS_SETTLE: Duration = Duration::from_millis(1500);
+/// The hand that started the task or answered a question may still be moving
+/// the mouse: this long it is no takeover.
+const HAND_OFF: Duration = Duration::from_secs(1);
 
 const POINTER_REFUSAL_HINT: &str =
     "Background pointer input refused. Check that the requested point is inside the target window and unobstructed.";
@@ -189,7 +199,7 @@ pub struct Client<T: Transport> {
     last_table: Option<(Vec<AxElement>, Vec<AxElement>, [u32; 2])>,
     table_serial: u32,
     arbiter: InputArbiter,
-    /// Successful Background actions not yet answered with a fresh frame (public #549).
+    /// Successful Background and Drive actions not yet answered with a fresh frame (public #549).
     background_actions: u8,
     /// Commands not finished yet, the running one first.
     queue: VecDeque<WireCommand>,
@@ -202,6 +212,11 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    /// Asks the user about a line the brain wants confirmed. None: `cfg.confirm`.
+    confirm_ask: Option<ConfirmAsk>,
+    /// Whole-screen Drive: the app in front at the last capture, whose
+    /// elements are listed.
+    front: Option<(TargetBinding, String)>,
     /// The last pixel click this client posted, with the frame it was in:
     /// a password field under it has focus for the `type` after it.
     clicked: Option<((i64, i64), Mapping)>,
@@ -221,6 +236,10 @@ pub struct Client<T: Transport> {
     /// ago that the brain counts it (`FOCUS_SETTLE`).
     last_ran_at: Option<Instant>,
     focus_settled: bool,
+    /// Since when a task runs with nothing asked of the user.
+    working: Option<Instant>,
+    /// The user's own input ended the task.
+    pub taken_over: bool,
     /// The `ax_focus` of the last `client.state` sent (None: none, as before
     /// the first report).
     reported_focus: Option<AxFocus>,
@@ -263,6 +282,8 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            confirm_ask: None,
+            front: None,
             clicked: None,
             secure_focus: false,
             log: Vec::new(),
@@ -273,6 +294,8 @@ impl<T: Transport> Client<T> {
             last_ran: None,
             last_ran_at: None,
             focus_settled: true,
+            working: None,
+            taken_over: false,
             reported_focus: None,
             unread: VecDeque::new(),
             frames_held: None,
@@ -305,12 +328,12 @@ impl<T: Transport> Client<T> {
     }
 
     fn record_action(&mut self) {
-        if self.cfg.mode == Mode::Background {
+        if matches!(self.cfg.mode, Mode::Background | Mode::Drive) {
             self.background_actions = self.background_actions.saturating_add(1);
         }
     }
 
-    /// Successful Background actions since the last call, including those
+    /// Successful Background and Drive actions since the last call, including those
     /// before a refusal (public #549: each gets a fresh frame).
     pub(crate) fn take_background_actions(&mut self) -> u8 {
         std::mem::take(&mut self.background_actions)
@@ -326,6 +349,24 @@ impl<T: Transport> Client<T> {
         self.cfg.scope.binding()
     }
 
+    fn whole_screen_drive(&self) -> bool {
+        self.cfg.mode == Mode::Drive && matches!(self.cfg.scope, CaptureScope::FullScreen { .. })
+    }
+
+    /// The app whose elements may be read: the bound target, or in
+    /// whole-screen Drive the app in front now. A password manager's never are.
+    fn read_target(&mut self) -> Option<TargetBinding> {
+        if self.whole_screen_drive() {
+            self.front = self
+                .b
+                .ax
+                .front()
+                .filter(|(_, name)| !privacy::is_password_manager(name, name));
+            return self.front.as_ref().map(|(app, _)| *app);
+        }
+        self.binding()
+    }
+
     /// Send `session.create` and wait for `session.created`.
     pub fn start(&mut self, timeout: Duration) -> Result<SessionCreated, String> {
         let mut modes = vec![Mode::DryRun];
@@ -337,8 +378,8 @@ impl<T: Transport> Client<T> {
             CaptureScope::FullScreen { .. } => None,
         };
         let mut capabilities = vec![CAPABILITIES[0].to_string()];
-        if target_app.is_some() {
-            capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
+        if target_app.is_some() || self.whole_screen_drive() {
+            capabilities.push(CAPABILITIES[1].to_string()); // element tables: the bound target's, or the front app's
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
@@ -415,6 +456,7 @@ impl<T: Transport> Client<T> {
     }
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
+        self.working = Some(Instant::now());
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
     }
 
@@ -497,14 +539,36 @@ impl<T: Transport> Client<T> {
         while self.frames.len() > KEEP_FRAMES {
             self.frames.pop_front();
         }
-        if let Some(target) = self.binding() {
-            self.send_table(target, seq, plan.region, size)?;
+        match self.read_target() {
+            Some(target) => self.send_table(Some(target), seq, plan.region, size)?,
+            // The app in front is unknown now: an empty table replaces the last one.
+            None if self.last_table.is_some() => self.send_table(None, seq, plan.region, size)?,
+            None => {}
         }
         Ok(true)
     }
 
-    fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
-        let tree = self.b.ax.tree(target, region, size)?;
+    fn send_table(
+        &mut self,
+        target: Option<TargetBinding>,
+        seq: u32,
+        region: [f64; 4],
+        size: [u32; 2],
+    ) -> Result<(), String> {
+        let (tree, target) = match target {
+            None => (Vec::new(), TargetBinding { pid: 0, start_time: 0 }),
+            // Whole-screen Drive: an app that closes or hangs while it is
+            // read must not end the run; the next frame reads again.
+            Some(t) if self.whole_screen_drive() => (
+                self.b.ax.tree(t, region, size).unwrap_or_else(|e| {
+                    self.log.push(format!("elements not read: {e}"));
+                    Vec::new()
+                }),
+                t,
+            ),
+            Some(t) => (self.b.ax.tree(t, region, size)?, t),
+        };
+        let app = self.front.as_ref().map(|(_, name)| name.clone());
         self.report_focus(&tree, target)?;
         let (elements, truncated) = privacy::element_table(&tree, target, size);
         let offscreen = privacy::gate_table(&tree, target, size, &elements);
@@ -518,7 +582,7 @@ impl<T: Transport> Client<T> {
                     table,
                     frame_seq: seq,
                     frame: size,
-                    app: None,
+                    app,
                     covered: None,
                     elements: None,
                     truncated: None,
@@ -540,7 +604,7 @@ impl<T: Transport> Client<T> {
                 table,
                 frame_seq: seq,
                 frame: size,
-                app: None,
+                app,
                 covered: None,
                 elements: Some(elements),
                 truncated: truncated.then_some(true),
@@ -593,7 +657,7 @@ impl<T: Transport> Client<T> {
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
+                let approved = self.confirm(&r.summary)?;
                 // The summary is the line asked about: a typed value prints as its length.
                 self.log
                     .push(without_typed_text(&format!("confirm {:?}: {}", approved, r.summary)));
@@ -606,8 +670,9 @@ impl<T: Transport> Client<T> {
                 )?;
             }
             BrainEvent::AxQuery(q) => {
-                // Only the bound target's elements; without one, nothing (no other app is read).
-                let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m)) {
+                // Only the bound target's elements (whole-screen Drive: the front
+                // app's); without one, nothing (no other app is read).
+                let (elements, frame) = match (self.read_target(), self.frames.back().map(|(_, m)| *m)) {
                     (Some(target), Some(m)) => {
                         let tree = self.b.ax.tree(target, m.region, m.frame)?;
                         (privacy::element_table(&tree, target, m.frame).0, Some(m.frame))
@@ -616,7 +681,7 @@ impl<T: Transport> Client<T> {
                 };
                 let app = match &self.cfg.scope {
                     CaptureScope::Private { name, .. } => Some(name.clone()),
-                    CaptureScope::FullScreen { .. } => None,
+                    CaptureScope::FullScreen { .. } => self.front.as_ref().map(|(_, name)| name.clone()),
                 };
                 self.send(
                     ev::AX_RESULT,
@@ -809,13 +874,13 @@ impl<T: Transport> Client<T> {
     /// click landed in one. Reads roles, frames and focus only (no value).
     /// Fails closed: a read that fails (a timeout, a dead bus) or no frame
     /// to read it for counts as a password field. Without a target nothing
-    /// is read (no other app's tree): Background needs a target, and this
-    /// client refuses Drive, so it counts as one too.
+    /// is read (no other app's tree), so it counts as one too. Whole-screen
+    /// Drive reads the app in front now.
     fn types_into_secure(&mut self) -> bool {
         if self.secure_focus {
             return true;
         }
-        let Some(target) = self.binding() else {
+        let Some(target) = self.read_target() else {
             return true;
         };
         let (clicked, m) = match self.clicked {
@@ -866,6 +931,32 @@ impl<T: Transport> Client<T> {
         self.monitor = Some(monitor);
     }
 
+    /// Who answers the brain's confirmations: the user, asked by the client.
+    pub fn set_confirm_ask(&mut self, ask: ConfirmAsk) {
+        self.confirm_ask = Some(ask);
+    }
+
+    /// The user's answer about one line. The socket is read while they think
+    /// (the brain's pings), and a stop is a no.
+    fn confirm(&mut self, summary: &str) -> Result<bool, String> {
+        let Some(mut ask) = self.confirm_ask.take() else {
+            return Ok(self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped);
+        };
+        let mut failed = None;
+        let working = self.working.take();
+        let yes = !self.stopped
+            && ask(summary, &mut || {
+                self.keep_alive(CONFIRM_READ);
+                if let Err(e) = self.poll_user() {
+                    failed = Some(e);
+                }
+                !self.stopped && failed.is_none()
+            });
+        self.confirm_ask = Some(ask);
+        self.working = working.map(|_| Instant::now());
+        failed.map_or(Ok(yes && !self.stopped), Err)
+    }
+
     /// Feed everything the user did since the last poll to the session.
     /// Returns the strongest decision (KillAll over Interrupt over Ignore).
     pub fn poll_user(&mut self) -> Result<Decision, String> {
@@ -885,9 +976,10 @@ impl<T: Transport> Client<T> {
     }
 
     /// `open "name"`: no input events. A session with a target app opens only
-    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; the clients
-    /// have no launcher yet, so acting says so instead of acknowledging it.
-    fn open(&self, name: &str) -> Result<Value, String> {
+    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it. Whole-screen
+    /// Drive opens it where the backend can; anything else says it cannot
+    /// instead of acknowledging it.
+    fn open(&mut self, name: &str) -> Result<Value, String> {
         let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
         if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
             && app(name) != app(target)
@@ -897,11 +989,23 @@ impl<T: Transport> Client<T> {
         if self.cfg.mode == Mode::DryRun {
             return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
         }
+        if self.whole_screen_drive() {
+            return match self.b.ax.open_app(name).as_deref() {
+                None => Err("open_unavailable".into()),
+                Some("") => Err("open_not_found".into()),
+                Some(app) => {
+                    self.clicked = None;
+                    self.secure_focus = false;
+                    self.record_action();
+                    Ok(json!({ "via": "workspace", "open": "app", "opened_app": app }))
+                }
+            };
+        }
         Err("bad_command: this client cannot open apps or folders yet".into())
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
-        let target = self.binding().ok_or("no_target_app")?;
+        let target = self.read_target().ok_or("no_target_app")?;
         let r = c.element.as_ref().ok_or("bad_command: element line without a table")?;
         let n = match line {
             Line::PressElement { n } | Line::TypeElement { n, .. } | Line::FocusElement { n } => *n,
@@ -1007,11 +1111,18 @@ impl<T: Transport> Client<T> {
     /// in every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
-        let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
+        // Drive: also while the model thinks, as on macOS, but not while the
+        // user is answering a question with that same mouse.
+        let thinking = self.cfg.mode == Mode::Drive && self.working.is_some_and(|since| since.elapsed() >= HAND_OFF);
+        let busy = interrupts && (thinking || !self.queue.is_empty() || !self.b.input.held().is_empty());
         let d = self.arbiter.observe(e, busy);
         let scope = match d {
             Decision::Ignore => return Ok(d),
-            Decision::Interrupt => NackScope::UserInput,
+            Decision::Interrupt => {
+                self.working = None;
+                self.taken_over = true;
+                NackScope::UserInput
+            }
             Decision::KillAll => {
                 self.stopped = true;
                 NackScope::Escape

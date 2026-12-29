@@ -563,3 +563,14 @@ def test_planner_history_keeps_the_last_twelve_with_their_names():
     Brain._note_element(b, parse_line("press #2", elements=table(SEARCH)), "ok")
     out = Brain._planner_history(b)
     assert len(out) == 12 and out[0] == "click 3 3 (ok)" and out[-1] == 'press #2 on button "Search" (ok)'
+
+
+def test_a_turn_waits_as_long_as_its_store_says():
+    async def run():
+        s = ElementStore()
+        s.put(table(FIELD, seq=4))
+        s.wait_s = 1  # a Linux session's store waits longer than 0.3 s
+        asyncio.get_running_loop().call_later(0.4, s.put, table(SEARCH, table="t2", seq=5))
+        assert (await s.wait_for(5, W, H)).table == "t2"
+
+    asyncio.run(run())

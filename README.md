@@ -140,6 +140,10 @@ The Demo model never acts: it runs in Dry run and Guide only, and is refused in 
 2. Run `freefall client --fake --mode dry-run --text hi` in the second. Look for `ok=true` and a dry-run message. The `--fake` flag simulates the desktop. The first command selects the offline model.
 3. Press Ctrl+C in the first terminal to stop the brain.
 
+**Full control on Linux (preview).** `freefall client --mode drive --text "open Calculator"` moves the mouse and types in any app. The brain must allow it: start it with `FREEFALL_DRIVE_ALLOWED=1 freefall brain ...`. Every run asks you to type yes first (`--yes` accepts), and a run lasts 300 seconds unless `--seconds` says otherwise. Anything Freefall must ask about comes as a desktop notification with **Allow** and **Don't allow**.
+
+On GNOME with Wayland (Ubuntu's default), run `freefall client setup-gnome` once, then log out and back in. It installs a small GNOME add-on that tells Freefall which app is in front, where its windows are and where the mouse is, and opens apps by name. On the first run, pick your screen, turn on **Allow Remote Interaction** and press **Share**, then **Add** for the stop shortcut. To stop: move the mouse, press Ctrl+Super+Escape, or run `freefall stop`. Without the add-on, moving the mouse does not stop it. Password manager windows are not hidden from the model on Wayland, so close them first.
+
 **Windows x64 preview.** Download `Freefall-windows-x64.msi` from the [releases page](https://github.com/walidboulanouar/freefall/releases/latest) and run it. It is not signed yet, so Windows SmartScreen may stop it first: choose **More info**, then **Run anyway**. It installs into Program Files, puts its `bin` folder on PATH and adds **Freefall** to the Start menu, which starts the brain and asks for tasks. The commands below work in a terminal opened after the install (an older one still has the old PATH). Start with no other Freefall brain running: close the Start menu Freefall window and its "Freefall brain" window first.
 
 1. Run `freefall-brain.cmd --provider fake:demo --decider local` in the first terminal. Wait for `brain listening`.

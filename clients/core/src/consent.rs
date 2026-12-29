@@ -152,6 +152,38 @@ impl Gate {
     }
 }
 
+/// Whole-screen Drive acts in every app, so it needs its own yes, typed on
+/// each run (Enter alone is a no) or given with `--yes`. Asked before
+/// anything is captured or the desktop's own dialog opens.
+pub fn full_control(
+    yes: bool,
+    ask: &mut dyn FnMut(&str) -> Option<String>,
+    output: &mut dyn FnMut(String),
+) -> Result<(), String> {
+    if yes {
+        output("full control: accepted with --yes".into());
+        return Ok(());
+    }
+    let answer = ask(
+        "Full control: Freefall moves your mouse and types in any app on this computer while this run lasts. \
+         Type yes and Enter to allow it: ",
+    );
+    match answer.as_deref().map(|a| a.trim().to_ascii_lowercase()).as_deref() {
+        Some("y" | "yes") => Ok(()),
+        Some(_) => Err("nothing was controlled: you did not type yes".into()),
+        None => Err(
+            "nothing was controlled: full control needs your yes, and no one could answer (no terminal). \
+                     Run it in a terminal, or add --yes."
+                .into(),
+        ),
+    }
+}
+
+/// [`full_control`] asked in the terminal.
+pub fn full_control_terminal(yes: bool, output: &mut dyn FnMut(String)) -> Result<(), String> {
+    full_control(yes, &mut |q| ask_terminal(q, &mut || {}), output)
+}
+
 fn output_sharing(sharing: &Option<String>, output: &mut dyn FnMut(String)) {
     if let Some(line) = sharing {
         output(line.clone());
@@ -250,6 +282,21 @@ mod tests {
             answers.pop().flatten()
         });
         (Gate::new(Some(path.to_path_buf()), yes, ask), asked)
+    }
+
+    #[test]
+    fn full_control_needs_a_typed_yes_on_every_run() {
+        let mut out = Vec::new();
+        let mut say = |answer: Option<&str>, yes: bool| {
+            let answer = answer.map(String::from);
+            full_control(yes, &mut |_| answer.clone(), &mut |l| out.push(l))
+        };
+        assert!(say(Some("yes\n"), false).is_ok() && say(Some(" Y "), false).is_ok());
+        for no in [Some("\n"), Some("n\n"), Some("sure"), None] {
+            assert!(say(no, false).is_err(), "{no:?}");
+        }
+        assert!(say(None, true).is_ok(), "--yes");
+        assert_eq!(out.len(), 1);
     }
 
     #[test]

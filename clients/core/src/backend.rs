@@ -54,6 +54,17 @@ pub enum AxAction {
 }
 
 pub trait Accessibility {
+    /// Whole-screen Drive: the app in front, and its name. None when the
+    /// backend cannot tell, so nothing is read and typing asks first.
+    fn front(&mut self) -> Option<(TargetBinding, String)> {
+        None
+    }
+    /// Whole-screen Drive: start the app called `name`, or bring it to the
+    /// front, and return its full name: "" when no app has that name. None
+    /// when the backend cannot open apps.
+    fn open_app(&mut self, _name: &str) -> Option<String> {
+        None
+    }
     /// The bound target's accessibility tree, rects in pixels of the frame
     /// that shows `region` at `frame` size. Reads only that process.
     /// Windows: UI Automation. Linux: AT-SPI.

@@ -110,9 +110,17 @@ pub struct FakeAccessibility {
     /// Every tree read fails with this error while it is set (a timeout, a
     /// dead AT-SPI bus).
     pub fail: Rc<RefCell<Option<String>>>,
+    /// The app in front, for whole-screen Drive.
+    pub front: Rc<RefCell<Option<(TargetBinding, String)>>>,
 }
 
 impl Accessibility for FakeAccessibility {
+    fn front(&mut self) -> Option<(TargetBinding, String)> {
+        self.front.borrow().clone()
+    }
+    fn open_app(&mut self, name: &str) -> Option<String> {
+        Some(if name == "calc" { "Calculator" } else { "" }.into())
+    }
     fn tree(&mut self, target: TargetBinding, _region: [f64; 4], _frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         self.reads.borrow_mut().push(target);
         if let Some(e) = self.fail.borrow().clone() {
@@ -214,6 +222,7 @@ pub struct FakeHandles {
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub ax_reads: Rc<RefCell<Vec<TargetBinding>>>,
     pub ax_fail: Rc<RefCell<Option<String>>>,
+    pub front: Rc<RefCell<Option<(TargetBinding, String)>>>,
     pub posted: Rc<RefCell<Vec<(Mode, PlannedEvent)>>>,
     pub held: Rc<RefCell<Held>>,
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
@@ -248,6 +257,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         acted: ax.acted.clone(),
         ax_reads: ax.reads.clone(),
         ax_fail: ax.fail.clone(),
+        front: ax.front.clone(),
         posted: input.posted.clone(),
         held: input.held.clone(),
         released: input.released.clone(),

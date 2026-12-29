@@ -21,6 +21,17 @@ pub const SOURCE_WINDOW: u32 = 2;
 /// RemoteDesktop device types.
 pub const DEVICE_KEYBOARD: u32 = 1;
 pub const DEVICE_POINTER: u32 = 2;
+
+/// The picker was accepted without its switch for remote control: the run
+/// would fail at its first click.
+pub const CONTROL_NOT_ALLOWED: &str = "your desktop shares the screen but does not let Freefall use the mouse and \
+     keyboard: run it again and turn on \"Allow Remote Interaction\" in the share picker";
+
+/// Whether `Start` granted the keyboard and the pointer (`devices`).
+pub fn control_allowed(devices: Option<u32>) -> bool {
+    let both = DEVICE_KEYBOARD | DEVICE_POINTER;
+    devices.is_some_and(|d| d & both == both)
+}
 /// ScreenCast cursor mode: drawn into the frames (so the model sees it).
 pub const CURSOR_EMBEDDED: u32 = 2;
 /// How long a started stream may take to deliver its first frame.
@@ -288,6 +299,16 @@ pub fn no_remote_desktop() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sharing_without_the_remote_control_switch_is_not_control() {
+        assert!(control_allowed(Some(3)) && control_allowed(Some(7)));
+        for devices in [None, Some(0), Some(DEVICE_KEYBOARD), Some(DEVICE_POINTER)] {
+            assert!(!control_allowed(devices), "{devices:?}");
+        }
+        // A remembered share without it is forgotten and asked for again.
+        assert!(crate::restore::retry_without_token(true, CONTROL_NOT_ALLOWED));
+    }
 
     #[test]
     fn the_picker_line_says_what_to_pick_and_how_long_it_waits() {

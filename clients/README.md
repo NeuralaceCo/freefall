@@ -33,8 +33,14 @@ cargo run --manifest-path clients/Cargo.toml -p freefall-linux -- --fake --text 
 
 Modes: dry-run (the default), background (needs `--private`: it acts only on
 the bound app), guide (explain, point and draw; the client refuses every
-acting command itself) and drive (needs the app's consent flow, so the
-headless binaries refuse it).
+acting command itself) and drive (Linux only: full control of the pointer and
+keyboard in any app. It asks for a typed yes on every run, and the brain
+needs `FREEFALL_DRIVE_ALLOWED=1`; the Windows binary refuses it).
+
+In drive mode a yes to one line is asked with a desktop notification, so
+answering does not move the keyboard to the terminal. For a second after each
+action it captures four times a second, so the brain sees a menu or window
+that is still opening.
 
 During a Background task the clients normally capture about once a second.
 After a successful click, keystroke or accessibility action they check for
@@ -45,7 +51,7 @@ commands and stops.
 ## Linux client
 
 ```
-freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME|pid:N]
+freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide|drive] [--private NAME|pid:N]
                [--max-width N]
 freefall-linux stop     stop the running client (see "Stop on any desktop")
 ```
@@ -67,10 +73,12 @@ names this flag.
 | Full screen (default) | root window, RandR monitors | ScreenCast portal, monitor source, PipeWire (`pipewire` feature) |
 | Private mode (fail closed) | the target's own window pixmaps (Composite) on a black frame; windows by `_NET_WM_PID` plus /proc start time; a window shows only after Damage reports the app redrew all of it since its pixmap was made (first redirect, map, resize) | ScreenCast portal, window source (the compositor streams that one window) |
 | Password manager windows (desktop apps) | the visible part blacked out of every frame, full screen and Private mode, by /proc name, executable or WM_CLASS, and the KDE wallet daemon's "KDE Wallet" and Seahorse's "Passwords and Keys" by exact WM_NAME (`privacy::is_password_manager`); a managed, non-32-bit window above covers it (`privacy::visible_vaults`); the list is read before and after each grab; `--show-password-managers` turns it off | not hidden: the portal hands over finished frames and lists no windows |
-| Accessibility (Private mode only) | AT-SPI over zbus, only connections whose pid (and start time) is the target, checked again for every bus name met while walking; password text never read (listed by role and frame only); full-screen runs never touch AT-SPI | same |
+| Accessibility (Private mode, and the app in front in Drive) | AT-SPI over zbus, only connections whose pid (and start time) is the target, checked again for every bus name met while walking; password text never read (listed by role and frame only); other full-screen runs never touch AT-SPI | same; in full-screen Drive on GNOME the add-on says where windows are |
 | Background mode | AT-SPI Action (a press-like action only, never "action 0"), EditableText, Component.GrabFocus; pointer and keyboard untouched; coordinate input refused | same |
 | Drive mode | XTest (refused while the user holds a modifier; the agent's own held keys do not count) | RemoteDesktop portal; in Private mode pointer points are relative to the picked window |
-| Esc twice | XInput2 raw events; XTest input is tagged as the agent's | GlobalShortcuts portal stop shortcut (default Super+Esc), stops everything at once; counts only when the compositor reports the keys it bound |
+| Esc twice | XInput2 raw events; XTest input is tagged as the agent's | GlobalShortcuts portal stop shortcut (Super+Esc; Ctrl+Super+Esc on GNOME, which keeps Super+Esc for itself), stops everything at once; counts only when the compositor reports the keys it bound |
+| Moving the mouse stops Drive | XInput2 raw events | GNOME, with the add-on: a pointer that is not where Freefall put it. Clicks and keys without a move are not seen |
+| `open "App"` in full-screen Drive | refused, with a hint to use the desktop's app search | GNOME, with the add-on: by name or desktop id |
 | Stop on any desktop | `freefall-linux stop`, or `kill -USR1 <pid>` | same |
 
 Every run prints at its start which stops are active, for example
@@ -78,6 +86,27 @@ Every run prints at its start which stops are active, for example
 or run kill -USR1 4242`, and, on its own line, why one that usually works is
 missing (`stop: not available: the stop shortcut: ...`, with the portal's
 own words). The sharing line after the yes names the same ones.
+
+### The GNOME add-on
+
+On Wayland an app does not know where its window is, which window is in front
+or who moved the mouse. `freefall-linux setup-gnome` writes a GNOME Shell
+extension (`linux/gnome-extension/`, written for GNOME 45 to 50, tried on 50
+only) to
+`~/.local/share/gnome-shell/extensions/freefall-windows@freefall`, turns it on
+and installs `ai.freefall.app.desktop`, which GNOME asks for before it binds
+the stop shortcut. Log out and back in once. It answers three D-Bus calls on
+`org.gnome.Shell` at `/ai/freefall/Windows`: `List` (window places, titles and
+focus), `Pointer` and `Open`. Any program in your session can call them. To
+remove it, delete that folder and that file.
+
+Without it Drive still works from the picture alone: it lists no elements,
+asks before typing, cannot open apps by name, and moving the mouse does not
+stop it.
+
+GTK 4 reports element places up to about 12 px off. A character that is not
+ASCII is refused before anything is typed (GNOME would drop it silently);
+`type #N` takes any character.
 
 `freefall-linux stop` (`Freefall.AppImage stop`, or `freefall stop` with the
 one-line install) creates `~/.freefall/stop` (always as a new file, mode

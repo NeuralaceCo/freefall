@@ -1298,6 +1298,98 @@ fn a_confirmed_type_into_a_password_row_focuses_it_and_types_keys_in_drive() {
     assert_eq!(r[1]["error"], json!("secure_field"), "focus is there now");
 }
 
+/// Whole-screen Drive with the login app in front.
+fn login_in_front() -> (Client<MemTransport>, Brain, FakeHandles) {
+    let (mut c, mut brain, h) = session_with(Mode::Drive, false, |cfg| cfg.drive_consent = true);
+    h.tree.borrow_mut().extend(login_tree());
+    *h.front.borrow_mut() = Some((APP, "Login".into()));
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    let table = brain.expect("ax.elements");
+    assert_eq!(
+        (table["app"].as_str(), table["elements"].as_array().unwrap().len()),
+        (Some("Login"), 3)
+    );
+    (c, brain, h)
+}
+
+fn drive(id: &str, line: &str) -> Value {
+    json!({"cmd_id": id, "line": line, "frame_seq": 1, "mode": "drive"})
+}
+
+#[test]
+fn whole_screen_drive_types_into_the_front_app_but_not_its_password_field() {
+    let (mut c, mut brain, h) = login_in_front();
+    h.tree.borrow_mut()[0].focused = true;
+    let r = command(&mut brain, &mut c, json!([drive("d1", "type \"ann\"")]));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    h.tree.borrow_mut()[0].focused = false;
+    h.tree.borrow_mut()[1].focused = true;
+    let r = command(&mut brain, &mut c, json!([drive("d2", "type \"x\"")]));
+    assert_eq!(r[0]["error"], json!("secure_field"));
+    // The app in front is unknown, or a password manager: typing asks too.
+    h.tree.borrow_mut()[1].focused = false;
+    for front in [None, Some((APP, "KeePassXC".to_string()))] {
+        *h.front.borrow_mut() = front;
+        let reads = h.ax_reads.borrow().len();
+        let r = command(&mut brain, &mut c, json!([drive("d3", "type \"x\"")]));
+        assert_eq!(r[0]["error"], json!("secure_field"));
+        assert_eq!(h.ax_reads.borrow().len(), reads, "nothing read");
+    }
+}
+
+#[test]
+fn whole_screen_drive_drops_the_table_of_an_app_no_longer_in_front() {
+    let (mut c, mut brain, h) = login_in_front();
+    *h.front.borrow_mut() = None;
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    let table = brain.expect("ax.elements");
+    assert_eq!((&table["app"], &table["elements"]), (&Value::Null, &json!([])));
+    // An app that fails while it is read does not end the run.
+    *h.front.borrow_mut() = Some((APP, "Login".into()));
+    *h.ax_fail.borrow_mut() = Some("timeout".into());
+    assert!(c.capture_once().unwrap());
+}
+
+#[test]
+fn the_user_answers_a_confirmation_and_a_stop_is_a_no() {
+    let (mut c, mut brain, _h) = login_in_front();
+    let mut ask = |c: &mut Client<MemTransport>| {
+        brain.say(
+            "confirm.request",
+            json!({"confirm_id": "k1", "summary": "press return (send)", "countdown_s": 60}),
+        );
+        c.pump(T).unwrap();
+        loop {
+            let (kind, data) = brain.next();
+            if kind == "confirm.reply" {
+                return data["approved"].as_bool().unwrap();
+            }
+        }
+    };
+    c.set_confirm_ask(Box::new(|line, go_on| line.contains("send") && go_on()));
+    assert!(ask(&mut c));
+    c.set_confirm_ask(Box::new(|_, _| false));
+    assert!(!ask(&mut c));
+    // Esc twice while the question is open, even with a yes after it.
+    let esc = UserEvent {
+        kind: UserEventKind::KeyDown { escape: true },
+        tag: 0,
+        t: 1.0,
+    };
+    let mut events = vec![esc, esc];
+    c.set_user_monitor(Box::new(move || std::mem::take(&mut events)));
+    c.set_confirm_ask(Box::new(|_, go_on| {
+        assert!(!go_on());
+        true
+    }));
+    assert!(!ask(&mut c));
+    assert!(c.stopped());
+}
+
 fn bg(id: &str, line: &str) -> Value {
     json!({"cmd_id": id, "line": line, "frame_seq": 1, "mode": "background"})
 }
@@ -1717,4 +1809,41 @@ fn a_target_hidden_from_the_first_capture_is_reported_too() {
         held[0].1["frames_held"],
         "the window is minimized or on another desktop"
     );
+}
+
+#[test]
+fn whole_screen_drive_opens_an_app_by_name() {
+    let (mut c, mut brain, _h) = login_in_front();
+    let r = command(&mut brain, &mut c, json!([drive("d1", "open \"calc\"")]));
+    assert_eq!(
+        (&r[0]["ok"], &r[0]["observed"]["opened_app"]),
+        (&json!(true), &json!("Calculator"))
+    );
+    let r = command(&mut brain, &mut c, json!([drive("d2", "open \"nope\"")]));
+    assert_eq!(r[0]["error"], json!("open_not_found"));
+}
+
+#[test]
+fn moving_the_mouse_stops_drive_while_the_model_thinks() {
+    let (mut c, mut brain, _h) = login_in_front();
+    let wiggle = |c: &mut Client<MemTransport>, t: f64| {
+        let mut last = Decision::Ignore;
+        for i in 0..3 {
+            let e = UserEvent {
+                kind: UserEventKind::MouseMove,
+                tag: 0,
+                t: t + f64::from(i) * 0.05,
+            };
+            last = c.on_user_event(e).unwrap();
+        }
+        last
+    };
+    assert_eq!(wiggle(&mut c, 1.0), Decision::Ignore, "no task yet");
+    c.send_text("go").unwrap();
+    brain.expect("input.text.append");
+    assert_eq!(wiggle(&mut c, 2.0), Decision::Ignore, "the hand that started it");
+    std::thread::sleep(Duration::from_millis(1050));
+    assert_eq!(wiggle(&mut c, 3.0), Decision::Interrupt);
+    assert_eq!(brain.expect("computer.input.nack")["scope"], json!("user-input"));
+    assert!(c.taken_over);
 }
