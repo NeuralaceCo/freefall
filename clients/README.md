@@ -37,6 +37,10 @@ acting command itself) and drive (Linux only: full control of the pointer and
 keyboard in any app. It asks for a typed yes on every run, and the brain
 needs `FREEFALL_DRIVE_ALLOWED=1`; the Windows binary refuses it).
 
+`--no-safety-checks`, with `--mode drive` only, turns off the brain's checks
+for that run: no questions and nothing blocked. The brain takes it only from
+the client that started it.
+
 In drive mode a yes to one line is asked with a desktop notification, so
 answering does not move the keyboard to the terminal. For a second after each
 action it captures four times a second, so the brain sees a menu or window
@@ -52,7 +56,7 @@ commands and stops.
 
 ```
 freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide|drive] [--private NAME|pid:N]
-               [--max-width N]
+               [--max-width N] [--no-safety-checks]
 freefall-linux stop     stop the running client (see "Stop on any desktop")
 ```
 
@@ -95,10 +99,20 @@ extension (`linux/gnome-extension/`, written for GNOME 45 to 50, tried on 50
 only) to
 `~/.local/share/gnome-shell/extensions/freefall-windows@freefall`, turns it on
 and installs `ai.freefall.app.desktop`, which GNOME asks for before it binds
-the stop shortcut. Log out and back in once. It answers three D-Bus calls on
+the stop shortcut. Log out and back in once. It answers four D-Bus calls on
 `org.gnome.Shell` at `/ai/freefall/Windows`: `List` (window places, titles and
-focus), `Pointer` and `Open`. Any program in your session can call them. To
+focus), `Pointer`, `Open` and `Follow` (a blue pointer beside the mouse until
+the caller leaves). Any program in your session can call them. To
 remove it, delete that folder and that file.
+
+Its top bar button runs `--mode drive --yes --text` with what you type, using
+the program in `ai.freefall.app.desktop`. Its Safety checks switch is the file
+`~/.freefall/no-safety-checks`: while it exists, those runs get
+`--no-safety-checks`. The blue pointer is also in the model's screenshots.
+
+GNOME's portal takes pointer positions in pixels but refuses one past the
+screen's size in points. On a scaled display Freefall reaches the rest with
+relative moves. A picked window in Private mode is not corrected (untested).
 
 Without it Drive still works from the picture alone: it lists no elements,
 asks before typing, cannot open apps by name, and moving the mouse does not

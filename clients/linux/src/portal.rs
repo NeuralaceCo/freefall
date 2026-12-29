@@ -76,6 +76,13 @@ pub fn validate_private_source(stream: &Stream) -> Result<(), String> {
     }
 }
 
+/// One pointer move the portal takes: to a place in the stream, or by points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Motion {
+    To([f64; 2]),
+    By([f64; 2]),
+}
+
 /// One PipeWire stream the portal started.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Stream {
@@ -101,6 +108,28 @@ impl Stream {
         } else {
             self.position.unwrap_or([0, 0]).map(f64::from)
         }
+    }
+
+    /// The moves that bring the pointer from `last` to `to` (points), each with
+    /// where it ends. At `scale` GNOME reads positions in pixels, but the
+    /// portal refuses one beyond the stream's size in points: a place past
+    /// that is reached with a relative move, which is in points.
+    pub fn motions(&self, private: bool, scale: f64, last: Option<[f64; 2]>, to: [f64; 2]) -> Vec<([f64; 2], Motion)> {
+        let origin = self.origin(private);
+        let size = self.size.unwrap_or([i32::MAX, i32::MAX]).map(f64::from);
+        let position = [0, 1].map(|i| (to[i] - origin[i]) * scale);
+        if scale == 1.0 || (position[0] < size[0] && position[1] < size[1]) {
+            return vec![(to, Motion::To(position))];
+        }
+        let mut moves = Vec::new();
+        let from = last.unwrap_or_else(|| {
+            let nearest = [0, 1].map(|i| position[i].min(size[i] - 1.0));
+            let place = [0, 1].map(|i| nearest[i] / scale + origin[i]);
+            moves.push((place, Motion::To(nearest)));
+            place
+        });
+        moves.push((to, Motion::By([to[0] - from[0], to[1] - from[1]])));
+        moves
     }
 
     /// `[x, y, w, h]` in logical points, from the stream properties (or the
@@ -592,6 +621,32 @@ mod tests {
                 }]
             );
         }
+    }
+
+    #[test]
+    fn every_place_on_a_scaled_screen_is_reachable() {
+        let screen = Stream {
+            position: Some([0, 0]),
+            size: Some([2048, 1280]),
+            ..Stream::default()
+        };
+        let moves = |scale, last, to| screen.motions(false, scale, last, to);
+        let far = [1205.0, 918.0];
+        assert_eq!(moves(1.0, None, far), [(far, Motion::To(far))]);
+        assert_eq!(
+            moves(1.5, None, [800.0, 600.0]),
+            [([800.0, 600.0], Motion::To([1200.0, 900.0]))]
+        );
+        // 918 is pixel 1377, past the 1280 the portal takes.
+        assert_eq!(moves(1.5, Some([1200.0, 900.0]), far), [(far, Motion::By([5.0, 18.0]))]);
+        let near = [1205.0, 1279.0 / 1.5];
+        assert_eq!(
+            moves(1.5, None, far),
+            [
+                (near, Motion::To([1807.5, 1279.0])),
+                (far, Motion::By([0.0, 918.0 - near[1]]))
+            ]
+        );
     }
 
     #[test]

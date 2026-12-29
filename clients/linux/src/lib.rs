@@ -168,7 +168,8 @@ pub const MAX_WIDTH_USAGE: &str = "       [--max-width N]  scale screenshots dow
 
 /// Drive, after the shared flags in `--help`.
 pub const DRIVE_USAGE: &str = "       [--mode drive]   full control: move the mouse and type in any app; asks first, \
-     and the brain needs FREEFALL_DRIVE_ALLOWED=1 (300 seconds unless --seconds says otherwise)";
+     and the brain needs FREEFALL_DRIVE_ALLOWED=1 (300 seconds unless --seconds says otherwise)
+       [--no-safety-checks]  with --mode drive: never ask before a send, a delete or a payment, and block nothing";
 
 /// `freefall-linux stop`, after the flags in `--help`.
 pub const STOP_USAGE: &str = "freefall-linux stop     stop the running client on any desktop (or kill -USR1 <pid>)";
@@ -339,7 +340,7 @@ pub fn real_backends(mode: Mode, private: Option<&str>) -> Result<Real, String> 
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
-    use freefall_client_core::backend::{Accessibility, AxAction, Input};
+    use freefall_client_core::backend::{Accessibility, AxAction, Capture, Input};
     use freefall_client_core::privacy::{AxNode, ProcessProbe};
     use freefall_client_core::protocol::AxElement;
 
@@ -446,7 +447,15 @@ mod linux {
                 let capture = portal_dbus::PortalCapture::new(session.clone(), frames, target)?;
                 let posted = shell::Posted::default();
                 let input: Box<dyn Input> = if mode == Mode::Drive {
-                    Box::new(portal_dbus::RemoteInput::new(session, target.is_some(), posted.clone()))
+                    let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
+                    let display_scale = Capture::displays(&capture).first().map_or(1.0, |d| d.scale);
+                    let scale = monitor::pointer_scale(desktop.as_deref(), target.is_some(), display_scale);
+                    Box::new(portal_dbus::RemoteInput::new(
+                        session,
+                        target.is_some(),
+                        scale,
+                        posted.clone(),
+                    ))
                 } else {
                     Box::new(input::ElementsOnly)
                 };
@@ -457,6 +466,7 @@ mod linux {
                         if shell::read(&bus).is_none() {
                             println!("note: {}", shell::MISSING);
                         }
+                        shell::follow(&bus);
                         let (mouse_monitor, mouse_tx) = ChannelMonitor::new();
                         match shell::start_mouse_monitor(posted, mouse_tx) {
                             Ok(()) => {

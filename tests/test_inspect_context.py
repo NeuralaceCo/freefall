@@ -36,6 +36,14 @@ def test_inspect_numbers_crops_after_the_actual_screen_frames(screens):
     assert f"Image {screens + 2} shows inspect (4, 5, 14, 13)" in context
 
 
+def test_inspect_is_refused_when_the_model_takes_one_image():
+    brain, _ = guide_brain(["inspect 4 5 10 8\n", 'say "OK"\n'])
+    brain.cfg.max_images = 1
+    asyncio.run(brain.run("Explain the field"))
+    assert [c["images"] for c in brain.provider.calls] == [1, 1]
+    assert "inspect is not available" in brain.provider.calls[1]["messages"][1].content
+
+
 @pytest.mark.parametrize(
     ("region", "center"),
     [

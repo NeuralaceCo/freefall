@@ -30,6 +30,8 @@ pub struct ClientConfig {
     pub mode: Mode,
     pub scope: CaptureScope,
     pub drive_consent: bool,
+    /// `--no-safety-checks` turns it off, for a brain this launch started.
+    pub safety_checks: bool,
     pub confirm: ConfirmPolicy,
     /// `platform` in session.create (macos, windows, linux): the brain plans
     /// ctrl shortcuts on Windows and Linux. From the client name by default.
@@ -50,6 +52,7 @@ impl ClientConfig {
             mode: Mode::DryRun,
             scope: CaptureScope::FullScreen { display: 1 },
             drive_consent: false,
+            safety_checks: true,
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
             owner_token: None,
@@ -402,6 +405,7 @@ impl<T: Transport> Client<T> {
             target_app,
             capabilities,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
+            safety_checks: (!self.cfg.safety_checks).then_some(false),
             platform: self.cfg.platform.clone(),
             owner_nonce: None,
             owner_proof: None,

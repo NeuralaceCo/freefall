@@ -115,6 +115,8 @@ _CWD_CONFIG_REFUSED = frozenset(
         # bill more; a shorter wait or a slower or deafer capture makes a step
         # act on an older frame.
         "frames_per_turn",
+        "max_elements",
+        "max_images",
         "max_edge",
         "fps",
         "change_threshold",
@@ -281,6 +283,9 @@ class Config:
     max_seconds: float = 120.0
     max_tokens: int = 600
     frames_per_turn: int = 1
+    # For a model server with a small context or an image limit per request.
+    max_elements: int = 150  # element lines per turn, actionable ones first
+    max_images: int = 0  # 0: no limit; `inspect` is refused once a turn is full
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
 
@@ -782,6 +787,9 @@ def load_config(
             "max_turns must be 0 (the mode's default) or more "
             "(check --max-turns, FREEFALL_MAX_TURNS or the config file)"
         )
+    for name in ("max_elements", "max_images"):
+        if getattr(cfg, name) < 0:
+            raise ConfigError(f"{name} cannot be negative (check FREEFALL_{name.upper()} or the config file)")
     if cfg.frames_per_turn < 1:
         raise ConfigError("frames_per_turn must be at least 1 (check FREEFALL_FRAMES_PER_TURN or the config file)")
     # Capture settings with a range: an fps of 0 or less makes the capturer

@@ -54,12 +54,30 @@ pub fn is_xtest_device(name: &str) -> bool {
 /// Shortcut id bound through the GlobalShortcuts portal.
 pub const STOP_SHORTCUT_ID: &str = "freefall-stop";
 
+/// `XDG_CURRENT_DESKTOP` names GNOME, also as `ubuntu:GNOME`.
+pub fn is_gnome(desktop: Option<&str>) -> bool {
+    desktop.is_some_and(|d| d.split(':').any(|n| n.eq_ignore_ascii_case("gnome")))
+}
+
+/// How many stream pixels one point is, for pointer motion. GNOME reads a
+/// monitor stream's positions in pixels; the portal's rule, and KDE, is points.
+pub fn pointer_scale(desktop: Option<&str>, private: bool, display_scale: f64) -> f64 {
+    if is_gnome(desktop) && !private {
+        display_scale
+    } else {
+        1.0
+    }
+}
+
 /// The keys Freefall asks for. GNOME keeps Super+Escape for itself (Mutter's
 /// `restore-shortcuts`): it offers those keys in its dialog, and pressing
 /// them then does nothing. KDE keeps Ctrl+Super+Escape (it ends a window).
 pub fn stop_trigger(desktop: Option<&str>) -> &'static str {
-    let gnome = desktop.is_some_and(|d| d.split(':').any(|n| n.eq_ignore_ascii_case("gnome")));
-    if gnome { "CTRL+LOGO+Escape" } else { "LOGO+Escape" }
+    if is_gnome(desktop) {
+        "CTRL+LOGO+Escape"
+    } else {
+        "LOGO+Escape"
+    }
 }
 
 /// What the OS side sends to the session.
@@ -284,6 +302,13 @@ mod tests {
         assert_eq!(stop_trigger(Some("ubuntu:GNOME")), "CTRL+LOGO+Escape");
         assert_eq!(stop_trigger(Some("KDE")), "LOGO+Escape");
         assert_eq!(stop_trigger(None), "LOGO+Escape");
+    }
+
+    #[test]
+    fn gnome_reads_a_screen_position_in_pixels() {
+        assert_eq!(pointer_scale(Some("ubuntu:GNOME"), false, 1.5), 1.5);
+        assert_eq!(pointer_scale(Some("ubuntu:GNOME"), true, 1.5), 1.0, "a window stream");
+        assert_eq!(pointer_scale(Some("KDE"), false, 1.5), 1.0);
     }
 
     #[test]

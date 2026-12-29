@@ -40,6 +40,8 @@ pub struct Args {
     /// Send password manager windows as they are (`--show-password-managers`);
     /// by default every frame blacks them out.
     pub show_password_managers: bool,
+    /// Drive only: nothing asks and nothing is blocked (`--no-safety-checks`).
+    pub no_safety_checks: bool,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -63,6 +65,7 @@ pub fn parse_args_with(args: &[String], drive: bool) -> Result<Args, String> {
         seconds: 30,
         yes: false,
         show_password_managers: false,
+        no_safety_checks: false,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -82,6 +85,7 @@ pub fn parse_args_with(args: &[String], drive: bool) -> Result<Args, String> {
             "--fake" => a.fake = true,
             "--yes" => a.yes = true,
             "--show-password-managers" => a.show_password_managers = true,
+            "--no-safety-checks" if drive => a.no_safety_checks = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -297,6 +301,7 @@ pub fn run_with_output(
     let verified = cfg.owner_token.is_some();
     cfg.mode = a.mode;
     cfg.drive_consent = hooks.drive_consent;
+    cfg.safety_checks = !a.no_safety_checks;
     cfg.hide_password_managers = !a.show_password_managers;
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
@@ -396,7 +401,7 @@ pub fn run_with_output(
         output(format!("say: {s}"));
     }
     if c.stopped() {
-        output("stopped: Esc pressed twice".into());
+        output("stopped: you stopped it".into());
     }
     if c.taken_over {
         output("stopped: you used the mouse or keyboard. Run it again to go on.".into());
@@ -1138,6 +1143,21 @@ mod tests {
         assert_eq!(
             result_line(&result(false, None, Some("no_frame_mapping"))),
             "c_1 ok=false no_frame_mapping"
+        );
+    }
+
+    #[test]
+    fn safety_checks_are_off_only_when_drive_is_asked_to() {
+        let args = s(&["--mode", "drive", "--no-safety-checks"]);
+        assert!(parse_args_with(&args, true).unwrap().no_safety_checks);
+        assert!(
+            !parse_args_with(&s(&["--mode", "drive"]), true)
+                .unwrap()
+                .no_safety_checks
+        );
+        assert!(
+            parse_args(&s(&["--no-safety-checks"])).is_err(),
+            "no Drive in this client"
         );
     }
 

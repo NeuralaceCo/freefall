@@ -5,6 +5,28 @@ What was changed in Freefall for running it on our own vLLM model, why, and how 
 
 ## 2026-12-29
 
+### Linux without a terminal, and without questions (not committed yet)
+- **What:** the GNOME add-on has a top bar button: type a request, press Enter. The same menu has Stop and a Safety checks switch, on by default. In the terminal the switch is `--no-safety-checks`, with `--mode drive` only.
+- **Why:** full control needed a terminal inside the desktop, and asked on nearly every click.
+- **Off means off:** sends, deletes and payments are not asked about either.
+- **Undo:** remove the `Button` class in `gnome-extension/extension.js`. For the switch: `safety_checks` in `clients/protocol/src/lib.rs` and `core/src/session.rs`, `no_safety_checks` in `core/src/runner.rs`.
+
+### Clicks land in the right place on a scaled Linux display (not committed yet)
+- **What:** at 150% every click landed at two thirds of its place. Positions now go out in pixels, and places the desktop refuses are reached with a relative move.
+- **Why it asked so often:** the click hit the desktop, no app came to the front, and Freefall asks before a click on something it cannot name.
+- **Undo:** make `pointer_scale` in `clients/linux/src/monitor.rs` return 1.0.
+
+### Freefall's pointer shows in screen shares (not committed yet)
+- **What:** on the Mac, people you share your screen with see the buddy and its pills. The model still does not, unless "Let the model see Freefall" is on. On GNOME a blue pointer follows the mouse during a run.
+- **Side effects:** the pills show what you said and what Freefall asks, so people on the call see that too. On GNOME the blue pointer is also in the model's screenshots.
+- **Undo:** on the Mac, `sharingType = .none` in `OverlayPanel` (`UI/Overlay.swift`). On Linux, remove `shell::follow` in `clients/linux/src/lib.rs`.
+
+### Small model servers, and opening apps on Linux (not committed yet)
+- **What:** two settings for a model server with a small context or one image per request. `max_elements` (150) caps the element lines per turn; `max_images` (0 = no limit) refuses a zoom that would add an image too many. With `max_elements = 40`, `max_images = 1`, `max_tokens = 400` and `reasoning_effort = "none"` a turn fits in 4,096 tokens.
+- **Linux full control now tells the model about `open "Name"`.** Before, only the Mac did, so the model used the app search, which asks before Return.
+- **`open` gives the keyboard to the app's window**, not to a tooltip it still had open.
+- **Undo:** remove the settings from the config file; the defaults change nothing. The Linux wording is `_LINUX_OPEN` in `brain/prompt.py`.
+
 ### Full control on Linux
 - **What:** `freefall-linux --mode drive` moves the mouse and types in any app, on X11 and on GNOME with Wayland. It asks for a typed yes on every run. Questions during a task are desktop notifications.
 - **GNOME add-on:** `freefall-linux setup-gnome` installs it; log out and in once. It says which app is in front, where its windows are and where the mouse is, and opens apps by name. Wayland gives an app no other way to learn these.

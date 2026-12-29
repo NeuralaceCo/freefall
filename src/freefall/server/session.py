@@ -1448,6 +1448,8 @@ class Session:
                 platform=self.platform,
                 app_client=not self.local,
                 background=self.mode == "background",
+                max_elements=cfg.max_elements,
+                max_images=cfg.max_images,
                 private_drive=self.mode == "drive" and self.capture_mode == "app" and bool(self.target_app),
                 # Every app client but Private mode: the frame shows the whole
                 # screen, so a click no table element names asks (UNNAMED_POINT).

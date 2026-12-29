@@ -647,6 +647,20 @@ fn each_capture_cycle_reads_the_live_display_layout() {
 }
 
 #[test]
+fn safety_checks_off_is_said_and_on_is_not() {
+    for (on, sent) in [(true, json!(null)), (false, json!(false))] {
+        let (client_end, brain_end) = mem_pair();
+        let mut brain = Brain(brain_end);
+        brain.say("session.created", json!({"session": "s_1", "brain": "test"}));
+        let mut cfg = ClientConfig::new("freefall-linux/0.1");
+        cfg.safety_checks = on;
+        let mut c = Client::new(cfg, client_end, fakes::backends(None).0);
+        c.start(Duration::from_secs(1)).unwrap();
+        assert_eq!(brain.expect("session.create")["safety_checks"], sent);
+    }
+}
+
+#[test]
 fn session_create_carries_the_platform() {
     let (client_end, brain_end) = mem_pair();
     let mut brain = Brain(brain_end);

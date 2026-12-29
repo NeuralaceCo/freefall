@@ -5,8 +5,8 @@ import SwiftUI
 /// Transparent panel covering one screen at screen-saver level. Click-through
 /// everywhere except over a pill (stop, cancel, now): `OverlayController`
 /// turns mouse events on only while the pointer is over one. Never activates
-/// Freefall. `sharingType = .none` keeps it out of ScreenCaptureKit unless the
-/// user lets the model see Freefall.
+/// Freefall. Screen shares show it; the model's own frames leave it out
+/// (`ScreenCapturer.displayFilter`) unless the user lets the model see Freefall.
 final class OverlayPanel: NSPanel {
     let displayID: CGDirectDisplayID
 
@@ -22,7 +22,7 @@ final class OverlayPanel: NSPanel {
         hidesOnDeactivate = false
         becomesKeyOnlyIfNeeded = true
         collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
-        sharingType = .none
+        sharingType = .readOnly
         setFrame(screen.frame, display: false)
     }
     /// Drive mode lets clicks through this window only while it ignores mouse events.
@@ -356,11 +356,8 @@ public final class OverlayController {
         drawing.hide()
     }
 
-    /// Let the model see Freefall: include the overlay in screen capture.
-    public func setVisibleToCapture(_ on: Bool) {
-        visibleToCapture = on
-        panels.forEach { $0.sharingType = on ? .readOnly : .none }
-    }
+    /// Let the model see Freefall: its frames include the overlay.
+    public func setVisibleToCapture(_ on: Bool) { visibleToCapture = on }
 
     /// True when the user lets the model see Freefall: then anything on the
     /// pill can reach the model through a frame.

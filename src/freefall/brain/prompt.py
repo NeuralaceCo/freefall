@@ -131,6 +131,9 @@ SYSTEM_PROMPT = _platform_prompt()
 _MAC_SPOTLIGHT_LINE = """- Prefer keyboard shortcuts: cmd+space opens Spotlight, cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+tab switches apps."""
 _MAC_OPEN_LINES = """- To open an app or a folder, or to switch to an app, write open "Name" (open "Safari", open "TextEdit", open "Downloads"). Never use Spotlight (cmd+space) or cmd+tab for that: system-wide shortcuts do not reach the app you are working in.
 - Prefer keyboard shortcuts inside an app: cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+n a new window or document."""
+# Linux in full-screen Drive: a client that cannot do it says open_unavailable.
+_LINUX_SEARCH = "- Press win (the Super key) to open the app search, ctrl+l"
+_LINUX_OPEN = '- To open an app, or to switch to one, write open "Name" (open "Calculator"), never the app search. Press ctrl+l'
 OPEN_COMMAND_LINE = (
     'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'
     'open "Name"               (open an app or folder, or switch to an app: open "Safari")\n'
@@ -260,6 +263,7 @@ def system_prompt(
     platform: str | None = None,
     language: str = "",
     app_client: bool = False,
+    open_apps: bool = False,
     draw: bool = True,
     draw_visible: bool = False,
 ) -> str:
@@ -267,6 +271,8 @@ def system_prompt(
 
     app_client: the Freefall app executes the lines (it has `open "Name"`):
     on macOS the prompt lists it and stops suggesting Spotlight.
+
+    open_apps: the same for a Linux client in full-screen Drive, by name only.
 
     pointer: add the `point "..."` line. Its instruction carries no
     coordinates, so it reads the same in every space.
@@ -286,6 +292,10 @@ def system_prompt(
     if app_client and not guide and platform == "macos":
         prompt = prompt.replace(_MAC_SPOTLIGHT_LINE, _MAC_OPEN_LINES).replace(
             "wait MS ", OPEN_COMMAND_LINE + "wait MS ", 1
+        )
+    if open_apps and not guide and platform == "linux":
+        prompt = prompt.replace(_LINUX_SEARCH, _LINUX_OPEN).replace(
+            "wait MS ", 'open "Name"               (open an app, or switch to it)\nwait MS ', 1
         )
     if not draw:
         prompt = prompt.replace(DRAW_SECTION, "")

@@ -413,6 +413,29 @@ def test_planner_gets_the_table_and_acts_by_id(monkeypatch):
     asyncio.run(run())
 
 
+def test_linux_drive_is_told_to_open_apps_by_name():
+    drive = system_prompt(platform="linux", app_client=True, open_apps=True)
+    assert 'open "Name"' in drive and "to open the app search" not in drive and "Press ctrl+l for" in drive
+    assert 'open "Name"' not in system_prompt(platform="linux", app_client=True)
+
+
+def test_a_small_model_gets_fewer_elements(monkeypatch):
+    planner = FakeProvider(script=['done "ok"\n'])
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        async with client(decider="fake") as (ws, s):
+            s.cfg.max_elements = 1
+            await send(ws, "ax.elements", **payload(FIELD, SEARCH, RESULT))
+            await asyncio.sleep(0.05)
+            await send(ws, "input.text.append", text="search for Jev")
+            await until(ws, "computer.commands")
+            context = planner.calls[0]["messages"][1].content
+            assert "#1 " in context and "#2 " not in context and "more not listed" in context
+
+    asyncio.run(run())
+
+
 def test_stale_element_result_replans_on_a_newer_frame(monkeypatch):
     planner = FakeProvider(script=["press #2\n", 'done "new"'])
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)

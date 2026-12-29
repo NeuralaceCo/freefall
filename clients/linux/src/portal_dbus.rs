@@ -23,7 +23,7 @@ use crate::input::{self, Op};
 use crate::keysyms;
 use crate::monitor;
 use crate::pixels::{self, Canvas};
-use crate::portal::{self, DESTINATION, OBJECT, Stream};
+use crate::portal::{self, DESTINATION, Motion, OBJECT, Stream};
 use crate::restore;
 use crate::shell::Posted;
 
@@ -573,40 +573,53 @@ pub struct RemoteInput {
     /// Private mode: the stream is the picked window, so points are already
     /// relative to it.
     private: bool,
+    /// Stream pixels per point (`monitor::pointer_scale`).
+    scale: f64,
     held: Held,
     posted: Posted,
 }
 
 impl RemoteInput {
-    pub fn new(session: Rc<PortalSession>, private: bool, posted: Posted) -> Self {
+    pub fn new(session: Rc<PortalSession>, private: bool, scale: f64, posted: Posted) -> Self {
         RemoteInput {
             session,
             private,
+            scale,
             held: Held::default(),
             posted,
         }
     }
 
     fn release_with(&mut self, events_for: fn(&Held) -> Vec<PlannedEvent>) -> Result<Vec<String>, String> {
-        let (session, private, posted) = (&self.session, self.private, &self.posted);
+        let (session, private, scale, posted) = (&self.session, self.private, self.scale, &self.posted);
         input::release_with(&mut self.held, events_for, |event| {
-            send_event(session, private, posted, event)
+            send_event(session, private, scale, posted, event)
         })
     }
 }
 
 /// Post one planned event through the RemoteDesktop portal.
-fn send_event(s: &PortalSession, private: bool, posted: &Posted, event: &PlannedEvent) -> Result<(), String> {
+fn send_event(
+    s: &PortalSession,
+    private: bool,
+    scale: f64,
+    posted: &Posted,
+    event: &PlannedEvent,
+) -> Result<(), String> {
     let handle = ObjectPath::from(&s.handle);
-    let origin = s.stream.origin(private);
     for op in input::ops(std::slice::from_ref(event))? {
         match op {
             Op::Motion { x, y } => {
-                posted.add(x, y);
-                s.notify(
-                    "NotifyPointerMotionAbsolute",
-                    &(&handle, Options::new(), s.stream.node, x - origin[0], y - origin[1]),
-                )?
+                for (place, motion) in s.stream.motions(private, scale, posted.last(), [x, y]) {
+                    posted.add(place[0], place[1]);
+                    match motion {
+                        Motion::To([x, y]) => s.notify(
+                            "NotifyPointerMotionAbsolute",
+                            &(&handle, Options::new(), s.stream.node, x, y),
+                        )?,
+                        Motion::By([dx, dy]) => s.notify("NotifyPointerMotion", &(&handle, Options::new(), dx, dy))?,
+                    }
+                }
             }
             Op::Button { button, press } => s.notify(
                 "NotifyPointerButton",
@@ -646,9 +659,9 @@ impl Input for RemoteInput {
             return input::ElementsOnly.post(events, mode, target);
         }
         input::on_any_keyboard(events)?;
-        let (session, private, posted) = (&self.session, self.private, &self.posted);
+        let (session, private, scale, posted) = (&self.session, self.private, self.scale, &self.posted);
         input::drive_post(&mut self.held, events, |event| {
-            send_event(session, private, posted, event)
+            send_event(session, private, scale, posted, event)
         })
     }
 

@@ -1,7 +1,7 @@
 {
   "uuid": "freefall-windows@freefall",
-  "name": "Freefall window positions",
-  "description": "Tells Freefall where windows are, so it can name the buttons on your screen in full control.",
+  "name": "Freefall",
+  "description": "A button in the top bar to tell Freefall what to do, its pointer on your screen, and where windows are, so it can name the buttons in them.",
   "shell-version": ["45", "46", "47", "48", "49", "50"],
   "url": "https://github.com/walidboulanouar/freefall"
 }

@@ -13,9 +13,10 @@ use freefall_client_core::privacy::TargetBinding;
 use crate::monitor::DEFAULT_APP_ID;
 
 pub const UUID: &str = "freefall-windows@freefall";
-const FILES: [(&str, &str); 2] = [
+const FILES: [(&str, &str); 3] = [
     ("metadata.json", include_str!("../gnome-extension/metadata.json")),
     ("extension.js", include_str!("../gnome-extension/extension.js")),
+    ("pointer.svg", include_str!("../gnome-extension/pointer.svg")),
 ];
 
 /// What a run without the add-on says.
@@ -145,6 +146,11 @@ impl Posted {
         }
     }
 
+    /// Where Freefall left the pointer.
+    pub fn last(&self) -> Option<[f64; 2]> {
+        self.0.lock().unwrap().back().map(|(_, p)| *p)
+    }
+
     /// The pointer went from `was` to `now`: by the user's hand?
     pub fn moved_by_user(&self, was: (i32, i32), now: (i32, i32)) -> bool {
         let near = |p: &[f64; 2]| (p[0] - f64::from(now.0)).abs() <= 2.0 && (p[1] - f64::from(now.1)).abs() <= 2.0;
@@ -183,6 +189,13 @@ pub fn read(session: &zbus::blocking::Connection) -> Option<Reply> {
 #[cfg(target_os = "linux")]
 pub fn open(session: &zbus::blocking::Connection, name: &str) -> Option<String> {
     ask(session, "Open", &(name,))
+}
+
+/// Show Freefall's pointer until `session` closes. An add-on from before it
+/// had one says no, which costs only the picture.
+#[cfg(target_os = "linux")]
+pub fn follow(session: &zbus::blocking::Connection) {
+    let _: Option<()> = ask(session, "Follow", &());
 }
 
 /// Report the user's own pointer moves (whole-screen Drive). Fails without

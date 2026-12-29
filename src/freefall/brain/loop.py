@@ -394,6 +394,8 @@ class BrainConfig:
     max_seconds: float = 120.0
     max_tokens: int = 600
     frames_per_turn: int = 1
+    max_elements: int = 150  # both: config.py
+    max_images: int = 0
     app_response_timeout_s: float = 1.5
     dry_run: bool = True
     verify_done: bool = True
@@ -3372,6 +3374,9 @@ class Brain:
         if right <= left or bottom <= top:
             self.feedback.append("inspect failed: region outside the screenshot")
             return
+        if 0 < self.cfg.max_images <= self.cfg.frames_per_turn + len(self.extra_images):
+            self.feedback.append("inspect is not available with this model: use the screenshot and the element list")
+            return
         box = (left, top, right, bottom)
         try:
             img = Image.open(BytesIO(frame.jpeg))
@@ -3540,8 +3545,8 @@ class Brain:
             hints=self.hints,
             dry_run=self.cfg.dry_run,
             space=self.space,
-            elements=table.lines(self.space) if table else None,
-            elements_truncated=bool(table and table.truncated),
+            elements=table.lines(self.space, self.cfg.max_elements) if table else None,
+            elements_truncated=bool(table and (table.truncated or len(table) > self.cfg.max_elements)),
             elements_app=table.app if table else None,
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app(), windows=resolve_platform(self.cfg.platform) == "windows")
@@ -3566,6 +3571,7 @@ class Brain:
             platform=self.cfg.platform,
             language=self.cfg.language,
             app_client=self.cfg.app_client,
+            open_apps=self.cfg.whole_screen and not self.cfg.background,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
         )
