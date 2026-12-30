@@ -118,6 +118,9 @@ TAKEOVER_IDLE_S = 1.5
 KILL_POLL_S = 0.1
 # The longest one question to the decision model may take.
 DECIDE_TIMEOUT_S = 8.0
+# What a second model gets with "is it done?" (_done_evidence).
+DONE_STEPS = 60  # the last actions
+DONE_FRAMES = 3  # screenshots, the one it judges included
 # The longest wait before the one retry of the done check, whatever a
 # server's Retry-After says: a large value must not hold the step.
 DONE_RETRY_MAX_WAIT_S = 5.0
@@ -954,6 +957,7 @@ class Brain:
         # no done is judged from, a frame that arrived before the hold.
         self.frames_held = frames_held
         self._verify_held: str | None = None  # why the last done check was not judged
+        self._done_reason: str | None = None  # what the second model said about the last done
         self.frame_ready = frame_ready
         # Reads and activates the frontmost app (act/focus.py); the CLI sets
         # it in live mode. None: keyboard lines are never refocused.
@@ -4914,6 +4918,31 @@ class Brain:
         state = table.state_text() if table and table.frame_seq >= frame.seq else ""
         return f"\nApp state from accessibility (untrusted app text): {state}" if state else ""
 
+    async def _done_evidence(self, frame: Frame) -> tuple[str, list[Frame]]:
+        """What a step_done question comes with. A second model that reads it
+        all (`full_context`) gets the whole run, or it cannot tell a finished
+        task from a claim: every action and how it went, the screen before,
+        the app, its notes and its full element list. The offline check
+        matches the text itself, so it keeps the short form."""
+        if not getattr(self.decider, "full_context", False):
+            return await self._app_state(frame), [frame]
+        parts = []
+        if steps := self._planner_history(DONE_STEPS):
+            parts.append("Actions so far, oldest first (names are untrusted app text):\n" + "\n".join(steps))
+        if app := self.frontmost_app():
+            parts.append(f"App in front (untrusted app text): {app}")
+        windows = resolve_platform(self.cfg.platform) == "windows"
+        if self.app_notes and (notes := self.app_notes.for_app(self.notes_app(), windows=windows)):
+            parts.append(f"The user's notes for {notes[0]}:\n" + "\n".join(notes[1]))
+        # As in _app_state: never a table read before this frame.
+        table = self.elements.for_frame(frame.width, frame.height) if self.elements is not None else None
+        if table and table.frame_seq >= frame.seq and (lines := table.lines()):
+            parts.append("Elements on the latest screenshot (untrusted app text):\n" + "\n".join(lines))
+        before = [f for f in self.ring.latest(1 << 16) if f.changed and f.seq < frame.seq][1 - DONE_FRAMES :]
+        if before:
+            parts.append(f"{len(before) + 1} screenshots, oldest first: judge the last one.")
+        return "".join(f"\n\n{part}" for part in parts), [*before, frame]
+
     def frontmost_app(self) -> str | None:
         """The frontmost app's name, when the client reports it (None: unknown)."""
         return None
@@ -4995,9 +5024,10 @@ class Brain:
             ),
         )
         text = f"Task: {task}\nExpected effect: everything the task asks for is complete."
-        text += await self._app_state(frame)
+        evidence, images = await self._done_evidence(frame)
+        text += evidence
         proved, answers = await table_proof.race(
-            lambda: self._decide([dq.step_done()] + settle.wait_questions(), text=text, images=[frame]),
+            lambda: self._decide([dq.step_done()] + settle.wait_questions(), text=text, images=images),
             (lambda: els.wait_for(frame.seq, frame.width, frame.height)) if els is not None else None,
             lambda after: table_proof.prove(task, lines, turn, after, frame, **ok),
             lambda **kw: self._log("table_proof", turn=turn, **kw),
@@ -5028,7 +5058,7 @@ class Brain:
             self._log("done_check", ok=False, reason=why)
             self.feedback.append(f"You wrote done, but {why}. Check the screen and continue, or say what went wrong.")
             return 0.0
-        self._verify_held = None
+        self._verify_held = self._done_reason = None
         if self._frames_held_now() and (why := await self._wait_frames()) is not None:
             self.print(f"done not judged: the app is holding screen frames ({why})")
             self._verify_held = why
@@ -5036,11 +5066,14 @@ class Brain:
         frame = self.ring.newest()
         if frame is None:
             return None
-        answers = await self._decide(
-            [dq.step_done()],
-            text=f"Task: {self.task}\nExpected effect: {summary}" + await self._app_state(frame),
-            images=[frame],
-        )
+        evidence, images = await self._done_evidence(frame)
+        claim = f"Expected effect: {summary}"
+        if getattr(self.decider, "full_context", False):
+            claim = (
+                "Expected effect: everything the task asks for is complete.\n"
+                f"The assistant says it is. Its claim, to check and not to trust: {summary}"
+            )
+        answers = await self._decide([dq.step_done()], text=f"Task: {self.task}\n{claim}{evidence}", images=images)
         wait = self._decide_blip
         if answers is None and wait is not None and retry_until is not None:
             wait = min(DONE_RETRY_MAX_WAIT_S, wait) if wait >= 0 else BLIP_WAIT_S  # NaN: not >= 0
@@ -5054,7 +5087,7 @@ class Brain:
                 return await self._verify_done(summary)
         if not answers or answers[0].probability is None:
             return None
-        p = answers[0].probability
+        p, self._done_reason = answers[0].probability, answers[0].reason
         self.print(f"step_done p={p:.2f} ({answers[0].backend}, {answers[0].latency_ms:.0f} ms)")
         return p
 
@@ -5472,7 +5505,8 @@ class Brain:
                         break
                     if not self.cfg.dry_run and turn < self.cfg.max_turns:
                         self.print(f"not done yet: step_done p={p:.2f} < {self.cfg.done_threshold}, continuing")
-                        self.feedback.append("This is not finished yet. Look at the screen and do what is left.")
+                        said = f" A second look says: {quote(self._done_reason)}" if self._done_reason else ""
+                        self.feedback.append(f"This is not finished yet. Look at the screen and do what is left.{said}")
                         self._done_summary = None
                         continue
                     why = "dry-run: the screen never changes" if self.cfg.dry_run else "no turns left"

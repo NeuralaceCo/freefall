@@ -169,7 +169,8 @@ pub const MAX_WIDTH_USAGE: &str = "       [--max-width N]  scale screenshots dow
 /// Drive, after the shared flags in `--help`.
 pub const DRIVE_USAGE: &str = "       [--mode drive]   full control: move the mouse and type in any app; asks first, \
      and the brain needs FREEFALL_DRIVE_ALLOWED=1 (300 seconds unless --seconds says otherwise)
-       [--no-safety-checks]  with --mode drive: never ask before a send, a delete or a payment, and block nothing";
+       [--no-safety-checks]  with --mode drive: never ask before a send, a delete or a payment, and block nothing
+       [--voice FILE]  the request as speech: raw 16-bit 24 kHz mono sound, sent while it is recorded, until stdin closes";
 
 /// `freefall-linux stop`, after the flags in `--help`.
 pub const STOP_USAGE: &str = "freefall-linux stop     stop the running client on any desktop (or kill -USR1 <pid>)";
@@ -288,7 +289,7 @@ pub fn main() -> i32 {
     // A run without --text only checks the connection: it builds no screen
     // backend at all (on Wayland that would open the screen-share dialog and
     // a PipeWire stream), so the fake ones stand in and no frame is sent.
-    let result = if a.fake || a.text.is_none() {
+    let result = if a.fake || !a.has_request() {
         let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
         runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print)
     } else {

@@ -94,6 +94,7 @@ class Question:
     instructions: str
     options: list[str] | None = None  # for choice
     levels: int | None = None  # for score (2-10)
+    explain: bool = False  # a backend that can write says why (Answer.reason)
 
 
 @dataclass
@@ -107,6 +108,7 @@ class Answer:
     latency_ms: float = 0.0
     backend: str = ""
     confidence: float | None = None  # choice confidence when the backend reports it (Decisions API)
+    reason: str | None = None  # one sentence from the backend's model: untrusted, it read the screen
 
 
 @runtime_checkable
@@ -156,6 +158,7 @@ def step_done() -> Question:
         name="step_done",
         kind="predicate",
         instructions=("Looking at the latest screenshot, has the expected effect described in the text happened?"),
+        explain=True,
     )
 
 

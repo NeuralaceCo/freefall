@@ -110,6 +110,13 @@ the program in `ai.freefall.app.desktop`. Its Safety checks switch is the file
 `~/.freefall/no-safety-checks`: while it exists, those runs get
 `--no-safety-checks`. The blue pointer is also in the model's screenshots.
 
+Holding Ctrl+Space records with `pw-record` into the session's own runtime
+folder and starts a run with `--voice FILE` at once. The client removes the
+file as it opens it, sends what is in it while it grows, and takes the end of
+its stdin as the end of the request. During a run the shortcut does nothing.
+The little window at the bottom left shows the run's `heard:`, `task:` and
+`now:` lines. Clicks go through it, but it is in the model's screenshots.
+
 GNOME's portal takes pointer positions in pixels but refuses one past the
 screen's size in points. On a scaled display Freefall reaches the rest with
 relative moves. A picked window in Private mode is not corrected (untested).

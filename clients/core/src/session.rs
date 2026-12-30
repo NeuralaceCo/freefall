@@ -194,6 +194,7 @@ pub struct Client<T: Transport> {
     ids: u64,
     pub session: Option<String>,
     seq: u32,
+    audio_seq: u32,
     frames: VecDeque<(u32, Mapping)>,
     guard: FrameGuard,
     tables: VecDeque<(String, Vec<AxElement>)>,
@@ -273,6 +274,7 @@ impl<T: Transport> Client<T> {
             ids: 0,
             session: None,
             seq: 0,
+            audio_seq: 0,
             frames: VecDeque::new(),
             guard,
             tables: VecDeque::new(),
@@ -462,6 +464,23 @@ impl<T: Transport> Client<T> {
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.working = Some(Instant::now());
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    /// Part of a spoken request (PCM16, 24 kHz, mono); [`Self::end_audio`] sends it off.
+    pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
+        self.audio_seq += 1;
+        self.t
+            .send_binary(media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, pcm))
+    }
+
+    /// The request was spoken.
+    pub fn spoke(&self) -> bool {
+        self.audio_seq > 0
+    }
+
+    pub fn end_audio(&mut self) -> Result<(), String> {
+        self.working = Some(Instant::now());
+        self.send(ev::INPUT_AUDIO_END, &json!({}))
     }
 
     /// Capture and send one frame if the scope allows it, then the target's
@@ -697,7 +716,7 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
-            BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+            BrainEvent::TaskUpdated(_) | BrainEvent::Transcript(_) | BrainEvent::Other(_) => {}
         }
         Ok(())
     }

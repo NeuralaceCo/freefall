@@ -3,6 +3,26 @@
 What was changed in Freefall for running it on our own vLLM model, why, and how to undo each one. Newest first.
 "Undo" names the commit to `git revert`, or the code to change back.
 
+## 2026-12-30
+
+### Talking to Freefall on Linux
+- **What:** hold Ctrl+Space on GNOME, say it, let go. Speech is turned into text on the computer with the same model as on the Mac (Parakeet), so it needs no key. The AppImage now has the speech engine; the model is a separate download (`freefall speech-model install parakeet:v3`).
+- **Differs from the Mac:** the shortcut does nothing while a run is going, so a task cannot be corrected by voice yet.
+- **The model loads in its own process on Linux too.** Loading it kept the brain from answering, and the run gave up after 5 s.
+- **Undo:** remove `talk` and the `TALK` lines in `gnome-extension/extension.js`. For the rest: `voice.rs` and `listen` in `clients/core`, `wants_worker` in `audio/local_speech.py`, and `[local-stt]` in `build-appimage.sh`.
+
+### A little window on Linux
+- **What:** at the bottom left, during a run: what Freefall heard, whether it is thinking or working, and how it ended. It replaces the notification at the end.
+- **Side effect:** GNOME cannot leave it out of the model's screenshots. Clicks go through it.
+- **Undo:** remove the `Window` class in `gnome-extension/extension.js`.
+
+### The second model gets the whole run
+- **What:** with "is it done?" it now gets every action and how it went, up to three screenshots, the app in front with your notes for it, and the full item list. It also says why, and that goes back to the main model when the task is not finished.
+- **Why:** it got the claim and one picture, so it could only check the claim, not the task.
+- **Measured on drawn calculators, DeepSeek v4.1 Flash, 8 cases, 5 tries each:** 28 of 40 right before, 40 of 40 now, at about the same speed (median 1.1 s and 0.8 s). It used to accept a result after the user had corrected the task, and a task whose last step was missing.
+- **Only for `structured:` checkers.** The offline check matches words in the text, so it keeps the short form.
+- **Undo:** remove `full_context` in `decide/structured.py`.
+
 ## 2026-12-29
 
 ### Linux without a terminal, and without questions (`5567056`)

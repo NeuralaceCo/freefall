@@ -133,7 +133,9 @@ _MAC_OPEN_LINES = """- To open an app or a folder, or to switch to an app, write
 - Prefer keyboard shortcuts inside an app: cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+n a new window or document."""
 # Linux in full-screen Drive: a client that cannot do it says open_unavailable.
 _LINUX_SEARCH = "- Press win (the Super key) to open the app search, ctrl+l"
-_LINUX_OPEN = '- To open an app, or to switch to one, write open "Name" (open "Calculator"), never the app search. Press ctrl+l'
+_LINUX_OPEN = (
+    '- To open an app, or to switch to one, write open "Name" (open "Calculator"), never the app search. Press ctrl+l'
+)
 OPEN_COMMAND_LINE = (
     'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'
     'open "Name"               (open an app or folder, or switch to an app: open "Safari")\n'

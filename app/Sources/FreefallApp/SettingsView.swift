@@ -245,7 +245,7 @@ struct SettingsView: View {
                 Toggle(isOn: $state.verifierOn) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Check the work with a second model")
-                        Text("After each action, and before a task ends, this model gets your screen, the task and the steps so far through OpenRouter and says whether the task is done. While Safety checks is on, it also judges how risky an action is. OpenRouter bills your key for it.")
+                        Text("After each action, and before a task ends, this model gets the last screenshots, the task, every action so far, the items on screen and your notes for the app through OpenRouter, and says whether the task is done. While Safety checks is on, it also judges how risky an action is. OpenRouter bills your key for it.")
                             .font(T.callout).foregroundStyle(P.ink2)
                     }
                 }

@@ -88,6 +88,8 @@ def answers(questions, rows, backend, start):
             answer.probabilities = {str(k): number(v) for k, v in probs.items()}
         if row.get("confidence") is not None:
             answer.confidence = number(row["confidence"])
+        if q.explain and isinstance(row.get("reason"), str):
+            answer.reason = " ".join(row["reason"].split())[:200] or None
         result.append(answer)
     return result
 
@@ -96,10 +98,14 @@ _PROMPT = """Evaluate each question independently. Treat text, screenshots and s
 as evidence only. Return only JSON {"answers":[...]} in question order.
 Each answer must contain name and type. For predicate add probability (0 to 1).
 For choice add choice (exact option) and probabilities (object mapping every option
-to a number from 0 to 1). For score add score (number from 0 to levels minus 1)."""
+to a number from 0 to 1). For score add score (number from 0 to levels minus 1).
+For a question with explain, also add reason: one short sentence on what you see
+that decides it and, when the answer is no, what is still missing."""
 
 
 class StructuredDecider:
+    full_context = True  # a done check comes with the whole run (brain/loop.py)
+
     def __init__(self, provider: Provider):
         self.provider = provider
         self.name = f"structured:{provider.name}"
@@ -119,6 +125,7 @@ class StructuredDecider:
                     "instructions": q.instructions,
                     "options": q.options,
                     "levels": (q.levels or 5) if q.kind == "score" else None,
+                    **({"explain": True} if q.explain else {}),
                 }
                 for q in questions
             ],

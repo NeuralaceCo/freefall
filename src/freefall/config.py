@@ -757,7 +757,11 @@ def load_config(
     if app_provider and not (overrides or {}).get("provider"):
         _app_provider(cfg, app_provider, "provider" in named)
         named.add("provider")
-    if cfg.provider.startswith("vllm:") and "FREEFALL_APP_KEYS" in os.environ and os.environ.get("FREEFALL_VLLM_BASE_URL"):
+    if (
+        cfg.provider.startswith("vllm:")
+        and "FREEFALL_APP_KEYS" in os.environ
+        and os.environ.get("FREEFALL_VLLM_BASE_URL")
+    ):
         # The Mac app binds an optional key to this endpoint. Never fall back to
         # another gateway's key or a [keys] mapping for this server.
         cfg.key_envs["vllm"] = ["FREEFALL_VLLM_API_KEY"]

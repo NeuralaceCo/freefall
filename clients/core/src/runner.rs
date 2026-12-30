@@ -14,6 +14,7 @@
 //! captured or touched. Without `--fake` the OS backends are used once they
 //! exist. A headless client denies every confirmation.
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::backend::Backends;
@@ -25,6 +26,7 @@ use crate::privacy::{CaptureScope, TargetBinding, WindowInfo, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, DisplayInfo, Mode};
 use crate::session::{ANOTHER_FREEFALL, Client, ClientConfig, ConfirmAsk, UserMonitor};
 use crate::transport::{Transport, WsTransport};
+use crate::voice::Voice;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Args {
@@ -42,6 +44,15 @@ pub struct Args {
     pub show_password_managers: bool,
     /// Drive only: nothing asks and nothing is blocked (`--no-safety-checks`).
     pub no_safety_checks: bool,
+    /// The request as speech instead of `text`: a recording (`voice::Voice`).
+    pub voice: Option<PathBuf>,
+}
+
+impl Args {
+    /// Without a request a run only checks the connection.
+    pub fn has_request(&self) -> bool {
+        self.text.is_some() || self.voice.is_some()
+    }
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -66,6 +77,7 @@ pub fn parse_args_with(args: &[String], drive: bool) -> Result<Args, String> {
         yes: false,
         show_password_managers: false,
         no_safety_checks: false,
+        voice: None,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -86,6 +98,7 @@ pub fn parse_args_with(args: &[String], drive: bool) -> Result<Args, String> {
             "--yes" => a.yes = true,
             "--show-password-managers" => a.show_password_managers = true,
             "--no-safety-checks" if drive => a.no_safety_checks = true,
+            "--voice" if drive => a.voice = Some(value()?.into()),
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -118,6 +131,9 @@ pub fn parse_args_with(args: &[String], drive: bool) -> Result<Args, String> {
     }
     if a.text.as_ref().is_some_and(|text| text.trim().is_empty()) {
         return Err("--text needs a non-empty request".into());
+    }
+    if a.text.is_some() && a.voice.is_some() {
+        return Err("--voice is the request, so it does not go with --text".into());
     }
     Ok(a)
 }
@@ -174,8 +190,16 @@ pub const FAKE_TARGET: TargetBinding = TargetBinding {
 const TASK_TIMEOUT: &str = "timed out before the task ended";
 /// Brain errors that refuse the request itself: the model has no key, a
 /// scripted demo model was asked to act outside dry-run, or the model spec
-/// can never work (a vendor with no model, public #2487).
-const REFUSED_REQUEST: [&str; 3] = ["missing_key", "dry_run_only", "bad_config"];
+/// can never work (a vendor with no model, public #2487), or speech it could
+/// not hear or write down.
+const REFUSED_REQUEST: [&str; 6] = [
+    "missing_key",
+    "dry_run_only",
+    "bad_config",
+    "audio",
+    "audio_empty",
+    "audio_busy",
+];
 /// What a run without `--text` prints: it captured nothing.
 pub const NO_SCREEN_SENT: &str = "connected, no screen sent (no --text: connection check only)";
 /// Printed for a brain this launch did not start: it holds no token we
@@ -291,7 +315,7 @@ pub fn run_with_output(
     mut output: impl FnMut(String),
 ) -> Result<(), String> {
     // Don't submit a task the client would abandon at once.
-    if a.text.is_some() && a.seconds == 0 {
+    if a.has_request() && a.seconds == 0 {
         return Err(TASK_TIMEOUT.into());
     }
     let mut cfg = ClientConfig::new(client_name);
@@ -327,7 +351,7 @@ pub fn run_with_output(
         };
     }
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
-    let windows_probe = a.fake && a.text.is_none() && cfg.platform.as_deref() == Some("windows");
+    let windows_probe = a.fake && !a.has_request() && cfg.platform.as_deref() == Some("windows");
     let mut c = Client::new(cfg, t, backends);
     c.set_user_monitor(hooks.user_events);
     let created = c.start(Duration::from_secs(5))?;
@@ -350,10 +374,10 @@ pub fn run_with_output(
     // Start menu check) only checks the connection and sends no frame. The
     // binaries give such a run the fake backends, so no screen backend (on
     // Wayland, the screen-share dialog) is even opened.
-    let Some(text) = &a.text else {
+    if !a.has_request() {
         output(NO_SCREEN_SENT.into());
         return Ok(());
-    };
+    }
     // The brain has no key for its model: say how to fix it first, before the
     // consent question and the first capture (public #2555), instead of only
     // after both. The run goes on: instant commands ("scroll down", "type
@@ -381,7 +405,14 @@ pub fn run_with_output(
         // no trace: the run exited 0 with nothing on screen (#793).
         output("first capture sent no frame".into());
     }
-    c.send_text(text)?;
+    let heard = match (&a.text, &a.voice) {
+        (Some(text), _) => c.send_text(text),
+        (None, Some(path)) => {
+            let mut voice = Voice::follow(path.clone(), std::io::stdin());
+            listen(&mut c, &mut voice, &mut output)
+        }
+        (None, None) => Ok(()),
+    };
     let start = Instant::now();
     if let Some(mut ask) = hooks.confirm.take() {
         // An unanswered question ends with the run, not after it.
@@ -390,7 +421,8 @@ pub fn run_with_output(
             ask(line, &mut || start.elapsed() < budget && go_on())
         }));
     }
-    let outcome = wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed());
+    let budget = Duration::from_secs(a.seconds);
+    let outcome = heard.and_then(|()| wait_for_task(&mut c, budget, || start.elapsed(), &mut output));
     // Exit: let go of anything the agent still holds (the Drop does it too,
     // for error paths; this one reports what was released).
     let released = c.release_input();
@@ -477,6 +509,39 @@ pub fn log_lines(prefix: &str, log: impl IntoIterator<Item = String>) -> Vec<Str
         .collect()
 }
 
+/// What the brain is doing, for whoever shows this run (the GNOME add-on).
+fn status_line(event: &BrainEvent) -> Option<String> {
+    match event {
+        BrainEvent::Label(l) => Some(format!("now: {}", l.label)),
+        BrainEvent::Transcript(t) if t.role == "user" => Some(format!("heard: {}", t.text)),
+        BrainEvent::TaskUpdated(t) if t.state == "active" => Some(format!("task: {}", t.title)),
+        _ => None,
+    }
+}
+
+/// Send a spoken request while it is recorded, with the screen it is about.
+fn listen<T: Transport>(c: &mut Client<T>, voice: &mut Voice, output: &mut impl FnMut(String)) -> Result<(), String> {
+    let mut frame = Instant::now();
+    while let Some(pcm) = voice.next_chunk()? {
+        if !pcm.is_empty() {
+            c.send_audio(&pcm)?;
+        }
+        c.poll_user()?;
+        if c.stopped() {
+            return Ok(());
+        }
+        if let Some(line) = c.pump(Duration::from_millis(50))?.as_ref().and_then(status_line) {
+            output(line);
+        }
+        if frame.elapsed() >= Duration::from_secs(1) {
+            c.capture_once()?;
+            frame = Instant::now();
+        }
+    }
+    c.capture_once()?;
+    c.end_audio()
+}
+
 /// Answer the brain until the task ends. `Ok` when it is done or the user
 /// pressed Esc twice (their own stop, reported as a line); an error when the
 /// brain stopped it or `budget` ran out. Polls take the remaining budget, so a
@@ -485,6 +550,7 @@ fn wait_for_task<T: Transport>(
     c: &mut Client<T>,
     budget: Duration,
     mut elapsed: impl FnMut() -> Duration,
+    output: &mut impl FnMut(String),
 ) -> Result<(), String> {
     // Allow one repaint at the 4 fps cadence of the Swift and Python clients.
     const REPAINT: Duration = Duration::from_millis(250);
@@ -493,6 +559,7 @@ fn wait_for_task<T: Transport>(
     let mut regular = PERIOD;
     let mut last_frame = Duration::ZERO;
     let mut busy_until = Duration::ZERO;
+    let mut tasked = false;
     loop {
         let now = elapsed();
         let remaining = budget.saturating_sub(now);
@@ -516,12 +583,17 @@ fn wait_for_task<T: Transport>(
         if c.stopped() {
             return Ok(()); // Esc twice while a batch ran
         }
+        if let Some(line) = event.as_ref().and_then(status_line) {
+            output(line);
+        }
         match event {
             Some(BrainEvent::TaskUpdated(t)) => match t.state.as_str() {
                 "done" => return Ok(()),
                 "stopped" => return Err("task stopped".into()),
-                _ => {}
+                _ => tasked = true,
             },
+            // The user said "stop": there never is a task.
+            Some(BrainEvent::Label(l)) if l.label == "Paused" && c.spoke() && !tasked => return Ok(()),
             // The brain refused the request before any task existed: no task
             // will ever end, so stop now with its words instead of waiting
             // out --seconds and saying "timed out".
@@ -592,6 +664,73 @@ mod tests {
             ]
         );
         assert!(log_lines("capture", Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn a_spoken_request_is_sent_and_shown() {
+        use crate::protocol::{encode, ev};
+        use crate::transport::{Incoming, mem_pair};
+        use serde_json::json;
+
+        // `after`: what the brain sends once the recording is over.
+        let run = |after: Vec<(&str, serde_json::Value)>| {
+            let path = std::env::temp_dir().join(format!("freefall-spoken-{}-{}", std::process::id(), after.len()));
+            std::fs::write(&path, [1u8; 6]).unwrap();
+            let (transport, mut brain) = mem_pair();
+            let mut c = Client::new(ClientConfig::new("test"), transport, fakes::backends(None).0);
+            let mut say = |kind: &str, data: &serde_json::Value| {
+                brain.send_text(encode(kind, Some("s_1"), 0.0, 1, data)).unwrap();
+            };
+            say(ev::SESSION_CREATED, &json!({"session": "s_1", "brain": "test"}));
+            c.start(Duration::from_secs(5)).unwrap();
+            say(
+                ev::LIVE_TRANSCRIPT,
+                &json!({"role": "user", "text": "open", "final": false}),
+            );
+            let mut lines = Vec::new();
+            let mut output = |line| lines.push(line);
+            listen(&mut c, &mut Voice::follow(path, std::io::empty()), &mut output).unwrap();
+            for (kind, data) in &after {
+                say(kind, data);
+            }
+            let start = Instant::now();
+            let end = wait_for_task(&mut c, Duration::from_secs(5), || start.elapsed(), &mut output);
+            let (mut pcm, mut ended) = (Vec::new(), false);
+            while let Ok(Some(sent)) = brain.recv(Duration::from_millis(20)) {
+                match sent {
+                    Incoming::Binary(b) => {
+                        if let (crate::media::MediaKind::AudioIn, _, _, part) = crate::media::decode(&b).unwrap() {
+                            assert!(!ended);
+                            pcm.extend_from_slice(part);
+                        }
+                    }
+                    Incoming::Text(t) => ended |= t.contains(ev::INPUT_AUDIO_END),
+                    Incoming::Closed => break,
+                }
+            }
+            assert_eq!((pcm, ended), (vec![1; 6], true));
+            (end, lines)
+        };
+        let task = |state: &str| {
+            (
+                ev::TASK_UPDATED,
+                json!({"task_id": 1, "state": state, "title": "open notes"}),
+            )
+        };
+        let label = |label: &str| (ev::LABEL_UPDATED, json!({"label": label}));
+        assert_eq!(
+            run(vec![task("active"), label("Working"), task("done")]),
+            (
+                Ok(()),
+                ["heard: open", "task: open notes", "now: Working"]
+                    .map(String::from)
+                    .into()
+            )
+        );
+        let (end, _) = run(vec![label("Paused")]);
+        assert_eq!(end, Ok(()), "said stop");
+        let silence = (ev::ERROR, json!({"code": "audio", "message": "No speech heard"}));
+        assert_eq!(run(vec![silence, label("Listening")]).0, Err("No speech heard".into()));
     }
 
     #[test]
@@ -1209,7 +1348,7 @@ mod tests {
             // loop waits out the whole budget and says "timed out".
             let budget = Duration::from_secs(30);
             let mut clock = [0, 0, 0, 0].into_iter().map(Duration::from_secs);
-            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget));
+            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget), &mut |_| ());
             assert_eq!(outcome, Err(message.to_string()), "{client} {code}");
         }
     }
@@ -1245,7 +1384,7 @@ mod tests {
             // The first read reaches the one-second refresh boundary.
             let budget = Duration::from_secs(seconds);
             let mut clock = [0, 1, 1, 1].into_iter().map(Duration::from_secs);
-            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget));
+            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget), &mut |_| ());
             assert_eq!(outcome, expected);
             assert_eq!(*h.grabs.borrow(), frames);
             assert_eq!(h.ax_reads.borrow().len(), frames as usize);
@@ -1343,7 +1482,7 @@ mod tests {
         let mut c = Client::new(cfg, t, backends);
         c.start(Duration::from_secs(1)).unwrap();
         c.capture_once().unwrap();
-        wait_for_task(&mut c, Duration::from_secs(2), || now.get()).unwrap();
+        wait_for_task(&mut c, Duration::from_secs(2), || now.get(), &mut |_| ()).unwrap();
         drop(c);
         frames
     }

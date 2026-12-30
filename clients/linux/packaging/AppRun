@@ -6,6 +6,9 @@
 #                                      a custom --brain URL starts only the client
 #   Freefall.AppImage brain [flags]    run only the brain (loopback)
 #   Freefall.AppImage client [flags]   run only the client
+#   Freefall.AppImage speech-model install parakeet:v3
+#                                      fetch the speech model, so talking works
+#                                      without a hosted service
 #   Freefall.AppImage stop             stop the running client (works on every
 #                                      desktop; bind it to a key)
 #
@@ -18,8 +21,12 @@ CLIENT="$HERE/usr/bin/freefall-linux"
 DEFAULT_BRAIN=ws://127.0.0.1:8765/v1/session
 export PYTHONNOUSERSITE=1
 
+python_cli() {
+  exec "$PY" -I -c 'import sys; from freefall.cli import main; sys.argv[0] = "freefall-brain"; sys.exit(main())' "$@"
+}
+
 brain() {
-  exec "$PY" -I -c 'import sys; from freefall.cli import main; sys.argv[0] = "freefall-brain"; sys.exit(main())' serve --host 127.0.0.1 "$@"
+  python_cli serve --host 127.0.0.1 "$@"
 }
 
 wait_for_brain() {
@@ -48,7 +55,7 @@ wait_for_default_endpoint() {
     case "$1" in
       --help|-h) return 0 ;;
       --fake|--yes|--show-password-managers|--no-safety-checks) ;;
-      --brain|--mode|--private|--text|--seconds|--max-width)
+      --brain|--mode|--private|--text|--voice|--seconds|--max-width)
         [ "$#" -ge 2 ] || return 0
         if [ "$1" = --brain ]; then endpoint=$2; fi
         shift ;;
@@ -75,7 +82,7 @@ custom_brain() {
         endpoint=$2
         shift
         ;;
-      --text|--mode|--private|--seconds|--max-width)
+      --text|--voice|--mode|--private|--seconds|--max-width)
         [ "$#" -ge 2 ] || return 1
         shift
         ;;
@@ -119,6 +126,7 @@ BRAIN=
 
 case "${1:-}" in
   brain) shift; brain "$@" ;;
+  speech-model) python_cli "$@" ;;
   client) shift; need_pipewire; wait_for_default_endpoint "$@"; exec "$CLIENT" "$@" ;;
   # Only writes the stop file: no brain is started and no screen is opened
   # (the client binary still needs PipeWire's library to load).

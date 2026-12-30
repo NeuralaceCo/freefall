@@ -472,9 +472,9 @@ WORKER_FAILED = "On-device speech stopped. Please repeat."
 
 
 def wants_worker() -> bool:
-    """The Mac server loads its model in a helper process (speech_worker).
+    """The Mac and Linux server loads its model in a helper process (speech_worker).
     Windows cannot pass the helper its socket; a frozen build has no -m."""
-    return sys.platform == "darwin" and not getattr(sys, "frozen", False)
+    return sys.platform in ("darwin", "linux") and not getattr(sys, "frozen", False)
 
 
 def _unload() -> None:
